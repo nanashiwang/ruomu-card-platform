@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { copyText } from '@/utils/clipboard'
 import { api } from '@/api/client'
 import { useAdminAuthStore } from '@/stores/auth'
 import { Button } from '@/components/ui/button'
@@ -47,6 +48,20 @@ function upload() {
   const data = new FormData(); data.append('file', file.value); void act('file', data)
 }
 function chooseFile(event: Event) { file.value = (event.target as HTMLInputElement).files?.[0] || null }
+async function copyInvoice() {
+  if (!selected.value) return
+  error.value = ''; success.value = ''
+  const row = selected.value
+  const text = [
+    `${t('invoice.invoiceType')}：${t(`invoice.${row.invoice_type || 'normal'}`)}`,
+    `${t('invoice.heading')}：${row.title}`,
+    `${t('invoice.tax')}：${row.tax_id || '—'}`,
+    `${t('invoice.amount')}：${row.amount} ${row.currency}`,
+    `${t('invoice.note')}：${row.note || '—'}`,
+  ].join('\n')
+  try { await copyText(text); success.value = t('invoice.copied') }
+  catch { error.value = t('invoice.copyFailed') }
+}
 async function download() {
   if (!selected.value) return
   busy.value = true; error.value = ''
@@ -80,7 +95,8 @@ onMounted(() => load())
     <div class="flex flex-wrap items-center gap-3"><Button variant="outline" :disabled="page <= 1 || loading || busy" @click="load(page - 1)">{{ t('invoice.previous') }}</Button><span class="text-sm">{{ t('invoice.total', { total, page }) }}</span><Button variant="outline" :disabled="page * 20 >= total || loading || busy" @click="load(page + 1)">{{ t('invoice.next') }}</Button></div>
     <section v-if="selected" class="rounded-xl border bg-card p-5 space-y-4 break-words">
       <div class="flex items-center justify-between"><h2 class="font-bold">{{ selected.order_no }} · {{ t(`invoice.${selected.status}`) }}</h2><Button variant="ghost" :disabled="busy" @click="selectedId = null; selected = null">{{ t('invoice.close') }}</Button></div>
-      <dl class="grid gap-3 sm:grid-cols-2 text-sm"><div><dt class="text-muted-foreground">{{ t('invoice.heading') }}</dt><dd>{{ selected.title }}（{{ t(`invoice.${selected.kind}`) }}）</dd></div><div><dt class="text-muted-foreground">{{ t('invoice.tax') }}</dt><dd>{{ selected.tax_id || '—' }}</dd></div><div><dt class="text-muted-foreground">{{ t('invoice.email') }}</dt><dd>{{ selected.email }}</dd></div><div><dt class="text-muted-foreground">{{ t('invoice.amount') }}</dt><dd>{{ selected.amount }} {{ selected.currency }}</dd></div><div class="sm:col-span-2"><dt class="text-muted-foreground">{{ t('invoice.note') }}</dt><dd class="whitespace-pre-wrap">{{ selected.note || '—' }}</dd></div></dl>
+      <Button type="button" variant="outline" :disabled="busy || loading" @click="copyInvoice">{{ t('invoice.copy') }}</Button>
+      <dl class="grid gap-3 sm:grid-cols-2 text-sm"><div><dt class="text-muted-foreground">{{ t('invoice.invoiceType') }}</dt><dd>{{ t(`invoice.${selected.invoice_type || 'normal'}`) }}</dd></div><div><dt class="text-muted-foreground">{{ t('invoice.heading') }}</dt><dd>{{ selected.title }}（{{ t(`invoice.${selected.kind}`) }}）</dd></div><div><dt class="text-muted-foreground">{{ t('invoice.tax') }}</dt><dd>{{ selected.tax_id || '—' }}</dd></div><div><dt class="text-muted-foreground">{{ t('invoice.email') }}</dt><dd>{{ selected.email }}</dd></div><div><dt class="text-muted-foreground">{{ t('invoice.amount') }}</dt><dd>{{ selected.amount }} {{ selected.currency }}</dd></div><div class="sm:col-span-2"><dt class="text-muted-foreground">{{ t('invoice.note') }}</dt><dd class="whitespace-pre-wrap">{{ selected.note || '—' }}</dd></div></dl>
       <p v-if="selected.rejection_reason">{{ t('invoice.reason') }}：{{ selected.rejection_reason }}</p>
       <form v-if="['pending', 'approved'].includes(selected.status) && can('file')" class="space-y-3" @submit.prevent="upload">
         <label class="block text-sm">{{ t('invoice.pdf') }}<input :key="selected.id" type="file" accept="application/pdf,.pdf" required :disabled="busy" class="mt-3 block w-full" @change="chooseFile" /></label>

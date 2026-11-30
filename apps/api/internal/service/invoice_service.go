@@ -19,17 +19,18 @@ import (
 
 const InvoicePDFLimit = 5 * 1024 * 1024
 
-var ErrInvoiceInvalid = errors.New("请检查抬头、税号、邮箱和备注")
+var ErrInvoiceInvalid = errors.New("请检查发票类型、抬头、税号、邮箱和备注")
 var ErrInvoiceState = errors.New("申请状态已变化，请刷新；仅支持已付款、未退款的主订单")
 var ErrInvoicePDF = errors.New("请上传不超过 5 MiB 的有效 PDF 发票")
 var ErrInvoiceMail = errors.New("邮件发送失败或结果不确定，请检查邮件配置与收件邮箱后重试")
 
 type InvoiceInput struct {
-	Kind  string `json:"kind"`
-	Title string `json:"title"`
-	TaxID string `json:"tax_id"`
-	Email string `json:"email"`
-	Note  string `json:"note"`
+	InvoiceType string `json:"invoice_type"`
+	Kind        string `json:"kind"`
+	Title       string `json:"title"`
+	TaxID       string `json:"tax_id"`
+	Email       string `json:"email"`
+	Note        string `json:"note"`
 }
 
 type InvoiceService struct {
@@ -77,6 +78,12 @@ func (s *InvoiceService) eligibleOrder(db *gorm.DB, id uint) (*models.Order, err
 }
 
 func (s *InvoiceService) Apply(orderID, userID uint, in InvoiceInput) (*models.OrderInvoice, error) {
+	if in.InvoiceType == "" {
+		in.InvoiceType = "normal"
+	}
+	if in.InvoiceType != "normal" && in.InvoiceType != "special" {
+		return nil, ErrInvoiceInvalid
+	}
 	in.Title, in.TaxID, in.Email, in.Note = strings.TrimSpace(in.Title), strings.ToUpper(strings.TrimSpace(in.TaxID)), strings.TrimSpace(in.Email), strings.TrimSpace(in.Note)
 	addr, err := mail.ParseAddress(in.Email)
 	if err != nil || addr.Address != in.Email || strings.ContainsAny(in.Email, "\r\n") || len(in.Email) > 254 || telegramidentity.IsPlaceholderEmail(in.Email) || in.Title == "" || utf8.RuneCountInString(in.Title) > 200 || utf8.RuneCountInString(in.Note) > 1000 || (in.Kind != "personal" && in.Kind != "company") {
@@ -102,7 +109,7 @@ func (s *InvoiceService) Apply(orderID, userID uint, in InvoiceInput) (*models.O
 			// Each committed submission is a distinct event. Bypass time dedupe so retries
 			// and rejected/resubmitted requests are not silently suppressed.
 			Force: true, Data: models.JSON{"order_no": o.OrderNo, "amount": o.TotalAmount.String(), "currency": o.Currency}}
-		record := models.OrderInvoice{OrderID: o.ID, OrderNo: o.OrderNo, UserID: o.UserID, Kind: in.Kind, Title: in.Title, TaxID: in.TaxID, Email: in.Email, Note: in.Note, Amount: o.TotalAmount, Currency: o.Currency, Status: "pending", MailStatus: "pending"}
+		record := models.OrderInvoice{OrderID: o.ID, OrderNo: o.OrderNo, UserID: o.UserID, InvoiceType: in.InvoiceType, Kind: in.Kind, Title: in.Title, TaxID: in.TaxID, Email: in.Email, Note: in.Note, Amount: o.TotalAmount, Currency: o.Currency, Status: "pending", MailStatus: "pending"}
 		result := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "order_id"}}, DoNothing: true}).Create(&record)
 		if result.Error != nil {
 			return result.Error
@@ -110,7 +117,7 @@ func (s *InvoiceService) Apply(orderID, userID uint, in InvoiceInput) (*models.O
 		if result.RowsAffected == 1 {
 			return nil
 		}
-		result = tx.Model(&models.OrderInvoice{}).Where("order_id = ? AND status = ?", orderID, "rejected").Updates(map[string]any{"kind": in.Kind, "title": in.Title, "tax_id": in.TaxID, "email": in.Email, "note": in.Note, "amount": o.TotalAmount, "currency": o.Currency, "status": "pending", "rejection_reason": "", "reviewed_by": 0, "reviewed_at": nil})
+		result = tx.Model(&models.OrderInvoice{}).Where("order_id = ? AND status = ?", orderID, "rejected").Updates(map[string]any{"invoice_type": in.InvoiceType, "kind": in.Kind, "title": in.Title, "tax_id": in.TaxID, "email": in.Email, "note": in.Note, "amount": o.TotalAmount, "currency": o.Currency, "status": "pending", "rejection_reason": "", "reviewed_by": 0, "reviewed_at": nil})
 		if result.Error != nil {
 			return result.Error
 		}

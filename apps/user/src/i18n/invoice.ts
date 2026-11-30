@@ -57,7 +57,13 @@ export const invoiceMessages = {
     "close": "关闭",
     "submitted": "申请已提交，等待管理员审核",
     "sentAt": "邮件发送时间",
-    "refundHint": "若订单发生退款，请先核对票据处理情况；系统不自动冲红或重新开票。"
+    "refundHint": "若订单发生退款，请先核对票据处理情况；系统不自动冲红或重新开票。",
+    "invoiceType": "发票类型",
+    "normal": "普票",
+    "special": "专票",
+    "copy": "一键复制开票信息",
+    "copied": "开票信息已复制",
+    "copyFailed": "复制失败，请允许剪贴板访问或手动复制"
   },
   "zh-TW": {
     "viewRecords": "查看發票紀錄",
@@ -117,7 +123,13 @@ export const invoiceMessages = {
     "close": "關閉",
     "submitted": "申請已提交，等待管理員審核",
     "sentAt": "郵件寄送時間",
-    "refundHint": "若訂單發生退款，請先核對票據處理情況；系統不自動沖紅或重新開票。"
+    "refundHint": "若訂單發生退款，請先核對票據處理情況；系統不自動沖紅或重新開票。",
+    "invoiceType": "發票類型",
+    "normal": "普票",
+    "special": "專票",
+    "copy": "一鍵複製開票資訊",
+    "copied": "開票資訊已複製",
+    "copyFailed": "複製失敗，請允許剪貼簿存取或手動複製"
   },
   "en-US": {
     "viewRecords": "View invoice records",
@@ -177,6 +189,12 @@ export const invoiceMessages = {
     "close": "Close",
     "submitted": "Request submitted for review",
     "sentAt": "Email sent at",
-    "refundHint": "If an order is refunded, review the invoice manually. This system does not automatically cancel or reissue invoices."
+    "refundHint": "If an order is refunded, review the invoice manually. This system does not automatically cancel or reissue invoices.",
+    "invoiceType": "Invoice type",
+    "normal": "Ordinary invoice",
+    "special": "Special VAT invoice",
+    "copy": "Copy invoice details",
+    "copied": "Invoice details copied",
+    "copyFailed": "Copy failed. Allow clipboard access or copy manually."
   }
 }

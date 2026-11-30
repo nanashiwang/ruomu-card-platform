@@ -8,6 +8,7 @@ type OrderInvoice struct {
 	OrderID         uint       `gorm:"uniqueIndex;not null" json:"order_id"`
 	OrderNo         string     `gorm:"index;not null" json:"order_no"`
 	UserID          uint       `gorm:"index;not null" json:"user_id"`
+	InvoiceType     string     `gorm:"not null;default:normal" json:"invoice_type"`
 	Kind            string     `json:"kind"`
 	Title           string     `json:"title"`
 	TaxID           string     `json:"tax_id"`

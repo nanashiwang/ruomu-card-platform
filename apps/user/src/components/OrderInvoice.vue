@@ -8,7 +8,7 @@ const props = defineProps<{ order: InvoiceOrder & { order_no: string } }>()
 const { t } = useI18n()
 const item = ref<any>(null)
 const loaded = ref(false), loading = ref(false), busy = ref(false), error = ref(''), success = ref('')
-const form = reactive({ kind: 'personal', title: '', tax_id: '', email: '', note: '' })
+const form = reactive({ invoice_type: 'normal', kind: 'personal', title: '', tax_id: '', email: '', note: '' })
 const path = computed(() => `/orders/${encodeURIComponent(props.order.order_no)}/invoice`)
 const ineligibleReason = computed(() => invoiceIneligibleReason(props.order))
 const eligible = computed(() => !ineligibleReason.value)
@@ -18,7 +18,7 @@ async function load() {
   try {
     item.value = (await userApi.get(path.value)).data.data
     if (item.value?.status === 'rejected') {
-      for (const key of Object.keys(form) as (keyof typeof form)[]) form[key] = item.value[key] || ''
+      for (const key of Object.keys(form) as (keyof typeof form)[]) form[key] = item.value[key] || (key === 'invoice_type' ? 'normal' : '')
     }
     loaded.value = true
   } catch (e: any) { error.value = e.message || t('invoice.error'); loaded.value = false }
@@ -60,6 +60,7 @@ onMounted(load)
     <template v-else-if="loaded">
       <div v-if="item" class="text-sm space-y-2 break-words">
         <p>{{ t('invoice.status') }}：<strong>{{ t(`invoice.${item.status}`) }}</strong></p>
+        <p>{{ t('invoice.invoiceType') }}：{{ t(`invoice.${item.invoice_type || 'normal'}`) }}</p>
         <p>{{ t('invoice.heading') }}：{{ item.title }}</p>
         <p>{{ t('invoice.amount') }}：{{ item.amount }} {{ item.currency }}</p>
         <p>{{ t('invoice.email') }}：{{ item.email }}</p>
@@ -71,6 +72,9 @@ onMounted(load)
       </div>
       <p v-if="!item && !eligible" class="text-sm text-muted-foreground">{{ t('invoice.empty') }}</p>
       <form v-if="canApply" class="grid gap-4 sm:grid-cols-2" @submit.prevent="submit">
+        <label class="text-sm space-y-2">{{ t('invoice.invoiceType') }}
+          <select v-model="form.invoice_type" :disabled="busy" class="block w-full rounded-md border bg-background px-3 py-2"><option value="normal">{{ t('invoice.normal') }}</option><option value="special">{{ t('invoice.special') }}</option></select>
+        </label>
         <label class="text-sm space-y-2">{{ t('invoice.kind') }}
           <select v-model="form.kind" :disabled="busy" class="block w-full rounded-md border bg-background px-3 py-2"><option value="personal">{{ t('invoice.personal') }}</option><option value="company">{{ t('invoice.company') }}</option></select>
         </label>

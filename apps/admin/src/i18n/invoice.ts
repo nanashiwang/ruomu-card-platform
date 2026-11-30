@@ -51,7 +51,13 @@ export const invoiceMessages = {
     "workflow": "先上传并核对发票，再点击申请通过并发送。收件人为上方接收邮箱。",
     "approveSend": "申请通过并发送",
     "uploaded": "已上传，待审核",
-    "sentSuccess": "发票邮件已提交发送"
+    "sentSuccess": "发票邮件已提交发送",
+    "invoiceType": "发票类型",
+    "normal": "普票",
+    "special": "专票",
+    "copy": "一键复制开票信息",
+    "copied": "开票信息已复制",
+    "copyFailed": "复制失败，请允许剪贴板访问或手动复制"
   },
   "zh-TW": {
     "title": "訂單發票",
@@ -105,7 +111,13 @@ export const invoiceMessages = {
     "workflow": "先上傳並核對發票，再點擊申請通過並發送。收件人為上方接收郵箱。",
     "approveSend": "申請通過並發送",
     "uploaded": "已上傳，待審核",
-    "sentSuccess": "發票郵件已提交發送"
+    "sentSuccess": "發票郵件已提交發送",
+    "invoiceType": "發票類型",
+    "normal": "普票",
+    "special": "專票",
+    "copy": "一鍵複製開票資訊",
+    "copied": "開票資訊已複製",
+    "copyFailed": "複製失敗，請允許剪貼簿存取或手動複製"
   },
   "en-US": {
     "title": "Order invoice",
@@ -159,6 +171,12 @@ export const invoiceMessages = {
     "workflow": "Upload and verify the invoice, then approve and send it to the recipient email above.",
     "approveSend": "Approve and send",
     "uploaded": "Uploaded, awaiting review",
-    "sentSuccess": "Invoice email submitted for delivery"
+    "sentSuccess": "Invoice email submitted for delivery",
+    "invoiceType": "Invoice type",
+    "normal": "Ordinary invoice",
+    "special": "Special VAT invoice",
+    "copy": "Copy invoice details",
+    "copied": "Invoice details copied",
+    "copyFailed": "Copy failed. Allow clipboard access or copy manually."
   }
 }

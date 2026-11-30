@@ -612,3 +612,29 @@ func TestInvoiceRejectedDraftCleared(t *testing.T) {
 		t.Fatal("refunded approval accepted", err)
 	}
 }
+
+func TestInvoiceTypeDefaultValidationAndResubmission(t *testing.T) {
+	s, o := invoiceFixture(t)
+	in := invoiceInput()
+	in.InvoiceType = "unknown"
+	if _, err := s.Apply(o.ID, o.UserID, in); !errors.Is(err, ErrInvoiceInvalid) {
+		t.Fatal("invalid invoice type accepted", err)
+	}
+	in.InvoiceType = ""
+	item, err := s.Apply(o.ID, o.UserID, in)
+	if err != nil || item.InvoiceType != "normal" {
+		t.Fatalf("default: %+v %v", item, err)
+	}
+	if err = s.Review(item.ID, 8, false, "修改票种"); err != nil {
+		t.Fatal(err)
+	}
+	in.InvoiceType = "special"
+	item, err = s.Apply(o.ID, o.UserID, in)
+	if err != nil || item.InvoiceType != "special" {
+		t.Fatalf("resubmit: %+v %v", item, err)
+	}
+	rows, _, err := s.List(1, "", o.OrderNo)
+	if err != nil || len(rows) != 1 || rows[0].InvoiceType != "special" {
+		t.Fatalf("admin list: %+v %v", rows, err)
+	}
+}

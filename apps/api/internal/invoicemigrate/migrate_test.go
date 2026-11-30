@@ -55,3 +55,33 @@ func TestAdditiveInvoiceMigration(t *testing.T) {
 		t.Fatal("policies", count)
 	}
 }
+
+func TestExistingInvoiceTypeMigration(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:invoice-type-%d?mode=memory&cache=shared", time.Now().UnixNano())), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, _ := db.DB()
+	defer sqlDB.Close()
+	if err = db.AutoMigrate(&models.OrderInvoice{}); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Migrator().DropColumn(&models.OrderInvoice{}, "InvoiceType"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Exec("INSERT INTO order_invoices (id,order_id,order_no,user_id,amount,status,file_data,note) VALUES (1,1,'OLD',7,100,'issued',?,'保留备注')", []byte("private PDF")).Error; err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err = Apply(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var item models.OrderInvoice
+	if err = db.First(&item, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if item.InvoiceType != "normal" || item.Note != "保留备注" || string(item.FileData) != "private PDF" || item.Status != "issued" || item.Amount.String() != "100.00" {
+		t.Fatalf("legacy record changed: %+v", item)
+	}
+}
