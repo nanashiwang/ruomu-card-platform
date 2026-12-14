@@ -1,7 +1,11 @@
 package public
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -500,6 +504,36 @@ func (h *Handler) CreateOrderAndPay(c *gin.Context) {
 		resp["expires_at"] = result.Payment.ExpiredAt
 	}
 	response.Success(c, resp)
+}
+
+// SyncGuestOrders 将已付款游客订单关联至当前登录账号。
+func (h *Handler) SyncGuestOrders(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	uid, ok := shared.GetUserID(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		OrderPassword string `json:"order_password"`
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 4*1024))
+	body = bytes.TrimSpace(body)
+	if err != nil || (len(body) > 0 && (body[0] != '{' || json.Unmarshal(body, &req) != nil)) {
+		shared.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)
+		return
+	}
+	result, err := h.OrderService.SyncGuestOrdersForUser(tenantFromRequest(c), uid, req.OrderPassword)
+	switch {
+	case err == nil:
+		response.Success(c, result)
+	case errors.Is(err, service.ErrNotFound):
+		shared.RespondError(c, response.CodeNotFound, "error.user_not_found", nil)
+	case errors.Is(err, service.ErrUserDisabled):
+		shared.RespondError(c, response.CodeForbidden, "error.user_disabled", nil)
+	default:
+		shared.RequestLog(c).Warnw("guest_order_sync_failed", "user_id", uid)
+		shared.RespondError(c, response.CodeInternal, "error.order_fetch_failed", nil)
+	}
 }
 
 // ListOrders 获取订单列表

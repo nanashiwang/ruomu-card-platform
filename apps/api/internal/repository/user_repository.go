@@ -19,6 +19,7 @@ type UserRepository interface {
 	ListByIDs(ids []uint) ([]models.User, error)
 	Create(user *models.User) error
 	Update(user *models.User) error
+	UpdateAndRevokeEmailProofs(user *models.User) error
 	IncrementTotalRecharged(userID uint, amount decimal.Decimal) error
 	IncrementTotalSpent(userID uint, amount decimal.Decimal) error
 	UpdateMemberLevelIfCurrent(userID, currentLevelID, nextLevelID uint) (int64, error)
@@ -87,6 +88,19 @@ func (r *GormUserRepository) Create(user *models.User) error {
 // Update 更新用户
 func (r *GormUserRepository) Update(user *models.User) error {
 	return r.db.Save(user).Error
+}
+
+// UpdateAndRevokeEmailProofs 管理员重设邮箱或验证状态时，同事务失效原账号的核验凭据。
+func (r *GormUserRepository) UpdateAndRevokeEmailProofs(user *models.User) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(user).Error; err != nil {
+			return err
+		}
+		// 独立的失效记录保留原核验时间与账号，也保留每个 OTP 用途的消费顺序。
+		now := time.Now()
+		return tx.Create(&models.EmailVerifyCode{UserID: &user.ID, Email: user.Email,
+			Purpose: adminEmailProofRevoked, CreatedAt: now, SentAt: now, ExpiresAt: now}).Error
+	})
 }
 
 // IncrementTotalRecharged 原子累加用户累计充值金额。

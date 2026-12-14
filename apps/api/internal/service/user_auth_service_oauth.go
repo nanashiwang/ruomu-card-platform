@@ -416,7 +416,8 @@ func (s *UserAuthService) BindTelegramChannelByEmailCode(input BindTelegramChann
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	if _, err := s.verifyCode(email, constants.VerifyPurposeTelegramBind, input.Code); err != nil {
+	receipt, err := s.verifyCode(email, constants.VerifyPurposeTelegramBind, input.Code)
+	if err != nil {
 		return nil, nil, 0, err
 	}
 
@@ -431,7 +432,14 @@ func (s *UserAuthService) BindTelegramChannelByEmailCode(input BindTelegramChann
 		return nil, nil, 0, ErrUserDisabled
 	}
 
-	return s.bindTelegramIdentityToUser(targetUser, verified)
+	user, identity, previousID, err := s.bindTelegramIdentityToUser(targetUser, verified)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	if err := s.codeRepo.BindUser(receipt.ID, targetUser.ID); err != nil {
+		return nil, nil, 0, err
+	}
+	return user, identity, previousID, nil
 }
 
 func (s *UserAuthService) resolveTelegramChannelIdentity(verified *TelegramIdentityVerified) (*models.User, *models.UserOAuthIdentity, error) {

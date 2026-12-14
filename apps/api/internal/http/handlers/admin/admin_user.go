@@ -217,6 +217,7 @@ func (h *Handler) UpdateAdminUser(c *gin.Context) {
 
 	updated := false
 	revokeToken := false
+	revokeEmailProofs := false
 	if req.Email != nil {
 		normalized, err := service.NormalizeEmail(*req.Email)
 		if err != nil {
@@ -234,6 +235,7 @@ func (h *Handler) UpdateAdminUser(c *gin.Context) {
 		}
 		if normalized != user.Email {
 			user.Email = normalized
+			revokeEmailProofs = true
 			updated = true
 		}
 	}
@@ -287,10 +289,12 @@ func (h *Handler) UpdateAdminUser(c *gin.Context) {
 			if user.EmailVerifiedAt == nil {
 				now := time.Now()
 				user.EmailVerifiedAt = &now
+				revokeEmailProofs = true
 				updated = true
 			}
 		} else if user.EmailVerifiedAt != nil {
 			user.EmailVerifiedAt = nil
+			revokeEmailProofs = true
 			updated = true
 		}
 	}
@@ -306,7 +310,11 @@ func (h *Handler) UpdateAdminUser(c *gin.Context) {
 		user.TokenVersion++
 		user.TokenInvalidBefore = &now
 	}
-	if err := h.UserRepo.Update(user); err != nil {
+	save := h.UserRepo.Update
+	if revokeEmailProofs {
+		save = h.UserRepo.UpdateAndRevokeEmailProofs
+	}
+	if err := save(user); err != nil {
 		shared.RespondError(c, response.CodeInternal, "error.user_update_failed", err)
 		return
 	}

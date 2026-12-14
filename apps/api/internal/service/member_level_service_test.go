@@ -161,6 +161,10 @@ func (r *concurrentUserRepository) Update(user *models.User) error {
 	return r.base.Update(user)
 }
 
+func (r *concurrentUserRepository) UpdateAndRevokeEmailProofs(user *models.User) error {
+	return r.base.UpdateAndRevokeEmailProofs(user)
+}
+
 func (r *concurrentUserRepository) IncrementTotalRecharged(userID uint, amount decimal.Decimal) error {
 	return r.base.IncrementTotalRecharged(userID, amount)
 }

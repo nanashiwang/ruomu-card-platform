@@ -298,6 +298,7 @@ func (c *Container) initServices() {
 	c.MemberLevelService = service.NewMemberLevelService(c.MemberLevelRepo, c.MemberLevelPriceRepo, c.UserRepo)
 	c.OrderRiskControlService = service.NewOrderRiskControlService(c.SettingService, c.OrderRepo)
 	c.OrderService = service.NewOrderService(service.OrderServiceOptions{
+		EmailVerifyCodeRepo:       c.EmailVerifyCodeRepo,
 		OrderRepo:                 c.OrderRepo,
 		OrderRefundRecordRepo:     c.OrderRefundRecordRepo,
 		PaymentRepo:               c.PaymentRepo,

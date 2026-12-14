@@ -17,6 +17,8 @@ type OrderSummary struct {
 	PromotionDiscountAmount models.Money    `json:"promotion_discount_amount"`
 	WholesaleDiscountAmount models.Money    `json:"wholesale_discount_amount"`
 	TotalAmount             models.Money    `json:"total_amount"`
+	RefundedAmount          models.Money    `json:"refunded_amount"`
+	PaidAt                  *time.Time      `json:"paid_at"`
 	CreatedAt               time.Time       `json:"created_at"`
 	Items                   []OrderItemResp `json:"items,omitempty"`
 	Children                []OrderSummary  `json:"children,omitempty"`
@@ -33,6 +35,8 @@ func NewOrderSummary(o *models.Order) OrderSummary {
 		PromotionDiscountAmount: o.PromotionDiscountAmount,
 		WholesaleDiscountAmount: o.WholesaleDiscountAmount,
 		TotalAmount:             o.TotalAmount,
+		RefundedAmount:          o.RefundedAmount,
+		PaidAt:                  o.PaidAt,
 		CreatedAt:               o.CreatedAt,
 	}
 	for _, item := range o.Items {

@@ -163,6 +163,7 @@ func SetupRouter(cfg *config.Config, c *provider.Container) *gin.Engine {
 			user.POST("/order/payment-channels", publicHandler.GetOrderPaymentChannels)
 			user.GET("/orders", publicHandler.ListOrders)
 			user.GET("/orders/stats", publicHandler.OrderStats)
+			user.POST("/orders/sync-guest", publicHandler.SyncGuestOrders)
 			user.GET("/orders/:order_no", publicHandler.GetOrderByOrderNo)
 			user.GET("/orders/:order_no/invoice", publicHandler.GetInvoice)
 			user.POST("/orders/:order_no/invoice", publicHandler.ApplyInvoice)

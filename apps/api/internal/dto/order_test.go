@@ -228,3 +228,34 @@ func TestNewOrderDetailNilSafety(t *testing.T) {
 		t.Error("expected nil items")
 	}
 }
+
+func TestOrderSummaryPurchaseAndRefundFacts(t *testing.T) {
+	paid := time.Date(2026, 12, 14, 11, 12, 13, 0, time.UTC)
+	id := uint(42)
+	item := models.OrderItem{CostPrice: newMoney("3.00"), InstructionsJSON: models.JSON{"en-US": "private instructions"}}
+	parent := models.Order{UserID: id, GuestPassword: "synthetic-secret", ClientIP: "127.0.0.1", AffiliateProfileID: &id, AffiliateCode: "affiliate", CouponID: &id, PromotionID: &id, MemberLevelID: &id, PaidAt: &paid, Items: []models.OrderItem{item}}
+	parent.Children = []models.Order{{ParentID: &id, RefundedAmount: newMoney("1.25"), Items: []models.OrderItem{item}}}
+	data, err := json.Marshal(NewOrderSummary(&parent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"user_id", "guest_password", "client_ip", "parent_id", "cost_price", "affiliate_profile_id", "affiliate_code", "coupon_id", "promotion_id", "member_level_id", "updated_at", "instructions"} {
+		if strings.Contains(string(data), `"`+key+`":`) {
+			t.Errorf("unexpected summary field %s", key)
+		}
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(data, &obj); err != nil {
+		t.Fatal(err)
+	}
+	if string(obj["paid_at"]) != `"2026-12-14T11:12:13Z"` || string(obj["refunded_amount"]) != `"0.00"` {
+		t.Fatalf("parent facts: %s", data)
+	}
+	var children []map[string]json.RawMessage
+	if err := json.Unmarshal(obj["children"], &children); err != nil || len(children) != 1 {
+		t.Fatalf("children: %s", data)
+	}
+	if string(children[0]["paid_at"]) != "null" || string(children[0]["refunded_amount"]) != `"1.25"` {
+		t.Fatalf("child facts: %s", data)
+	}
+}

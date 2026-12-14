@@ -30,7 +30,8 @@ func (s *UserAuthService) ResetPassword(email, code, newPassword string) error {
 		return ErrNotFound
 	}
 
-	if _, err := s.verifyCode(normalized, constants.VerifyPurposeReset, code); err != nil {
+	verified, err := s.verifyCode(normalized, constants.VerifyPurposeReset, code)
+	if err != nil {
 		return err
 	}
 
@@ -48,7 +49,7 @@ func (s *UserAuthService) ResetPassword(email, code, newPassword string) error {
 		return err
 	}
 	_ = cache.SetUserAuthState(context.Background(), cache.BuildUserAuthState(user))
-	return nil
+	return s.codeRepo.BindUser(verified.ID, user.ID)
 }
 
 // ChangePassword 登录态修改密码
@@ -218,12 +219,15 @@ func (s *UserAuthService) ChangeEmail(userID uint, newEmail, oldCode, newCode st
 		return nil, ErrEmailChangeExists
 	}
 
+	var oldReceipt *models.EmailVerifyCode
 	if mode != EmailChangeModeBindOnly {
-		if _, err := s.verifyCode(user.Email, constants.VerifyPurposeChangeEmailOld, oldCode); err != nil {
+		oldReceipt, err = s.verifyCode(user.Email, constants.VerifyPurposeChangeEmailOld, oldCode)
+		if err != nil {
 			return nil, err
 		}
 	}
-	if _, err := s.verifyCode(normalized, constants.VerifyPurposeChangeEmailNew, newCode); err != nil {
+	newReceipt, err := s.verifyCode(normalized, constants.VerifyPurposeChangeEmailNew, newCode)
+	if err != nil {
 		return nil, err
 	}
 
@@ -232,6 +236,14 @@ func (s *UserAuthService) ChangeEmail(userID uint, newEmail, oldCode, newCode st
 	user.EmailVerifiedAt = &now
 	user.UpdatedAt = now
 	if err := s.userRepo.Update(user); err != nil {
+		return nil, err
+	}
+	if oldReceipt != nil {
+		if err := s.codeRepo.BindUser(oldReceipt.ID, user.ID); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.codeRepo.BindUser(newReceipt.ID, user.ID); err != nil {
 		return nil, err
 	}
 	return user, nil

@@ -19,6 +19,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
 )
 
 // UserAuthService 用户认证服务
@@ -237,8 +238,10 @@ func (s *UserAuthService) Register(email, password, code string, agreementAccept
 		return nil, "", time.Time{}, ErrEmailExists
 	}
 
+	var verified *models.EmailVerifyCode
 	if emailVerificationEnabled {
-		if _, err := s.verifyCode(normalized, constants.VerifyPurposeRegister, code); err != nil {
+		verified, err = s.verifyCode(normalized, constants.VerifyPurposeRegister, code)
+		if err != nil {
 			return nil, "", time.Time{}, err
 		}
 	}
@@ -262,6 +265,12 @@ func (s *UserAuthService) Register(email, password, code string, agreementAccept
 
 	if err := s.userRepo.Create(user); err != nil {
 		return nil, "", time.Time{}, err
+	}
+
+	if verified != nil {
+		if err := s.codeRepo.BindUser(verified.ID, user.ID); err != nil {
+			return nil, "", time.Time{}, err
+		}
 	}
 
 	token, expiresAt, err := s.GenerateUserJWT(user, 0)
@@ -442,6 +451,9 @@ func (s *UserAuthService) verifyCode(email, purpose, code string) (*models.Email
 	}
 
 	if err := s.codeRepo.MarkVerified(record.ID, now); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrVerifyCodeInvalid
+		}
 		return nil, err
 	}
 	return record, nil

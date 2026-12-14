@@ -22,6 +22,7 @@ type OrderService struct {
 	orderRepo               repository.OrderRepository
 	orderRefundRecordRepo   repository.OrderRefundRecordRepository
 	paymentRepo             repository.PaymentRepository
+	emailVerifyCodeRepo     repository.EmailVerifyCodeRepository
 	userRepo                repository.UserRepository
 	productRepo             repository.ProductRepository
 	productSKURepo          repository.ProductSKURepository
@@ -55,6 +56,7 @@ type OrderServiceOptions struct {
 	OrderRepo                 repository.OrderRepository
 	OrderRefundRecordRepo     repository.OrderRefundRecordRepository
 	PaymentRepo               repository.PaymentRepository
+	EmailVerifyCodeRepo       repository.EmailVerifyCodeRepository
 	UserRepo                  repository.UserRepository
 	ProductRepo               repository.ProductRepository
 	ProductSKURepo            repository.ProductSKURepository
@@ -92,6 +94,7 @@ func NewOrderService(opts OrderServiceOptions) *OrderService {
 		orderRepo:               opts.OrderRepo,
 		orderRefundRecordRepo:   opts.OrderRefundRecordRepo,
 		paymentRepo:             opts.PaymentRepo,
+		emailVerifyCodeRepo:     opts.EmailVerifyCodeRepo,
 		userRepo:                opts.UserRepo,
 		productRepo:             opts.ProductRepo,
 		productSKURepo:          opts.ProductSKURepo,

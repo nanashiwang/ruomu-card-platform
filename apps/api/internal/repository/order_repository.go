@@ -30,6 +30,7 @@ type OrderRepository interface {
 	GetByIDAndGuestScoped(id uint, email, password string, scope ResellerOrderScope) (*models.Order, error)
 	GetByOrderNoAndGuestScoped(orderNo, email, password string, scope ResellerOrderScope) (*models.Order, error)
 	GetAnyByOrderNoAndGuestScoped(orderNo, email, password string, scope ResellerOrderScope) (*models.Order, error)
+	ClaimPaidGuestOrdersByEmailScoped(userID uint, normalizedEmail, orderPassword string, requirePassword bool, scope ResellerOrderScope) (int64, error)
 	ListChildren(parentID uint) ([]models.Order, error)
 	ListByUser(filter OrderListFilter) ([]models.Order, int64, error)
 	StatsByUser(filter OrderListFilter) (map[string]int64, error)
@@ -194,47 +195,17 @@ func (r *GormOrderRepository) GetAnyByOrderNoAndUser(orderNo string, userID uint
 
 // GetAnyByOrderNoAndGuest 按订单号查找游客订单（不限父/子），用于交付下载等场景
 func (r *GormOrderRepository) GetAnyByOrderNoAndGuest(orderNo, email, password string) (*models.Order, error) {
-	var order models.Order
-	query := r.db.Preload("Items").Preload("Fulfillment").Preload("Children", func(db *gorm.DB) *gorm.DB {
-		return db.Preload("Items").Preload("Fulfillment")
-	})
-	if err := query.Where("order_no = ? AND user_id = 0 AND guest_email = ? AND guest_password = ?", orderNo, email, password).First(&order).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &order, nil
+	return r.getGuestOrder(email, password, nil, "order_no = ?", orderNo)
 }
 
 // GetByIDAndGuest 获取游客订单详情
 func (r *GormOrderRepository) GetByIDAndGuest(id uint, email, password string) (*models.Order, error) {
-	var order models.Order
-	query := r.withChildren(r.db.Preload("Items").Preload("Fulfillment"))
-	if err := query.
-		Where("id = ? AND user_id = 0 AND guest_email = ? AND guest_password = ? AND parent_id IS NULL", id, email, password).
-		First(&order).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &order, nil
+	return r.getGuestOrder(email, password, nil, "id = ? AND parent_id IS NULL", id)
 }
 
 // GetByOrderNoAndGuest 获取游客订单详情（按订单号）
 func (r *GormOrderRepository) GetByOrderNoAndGuest(orderNo, email, password string) (*models.Order, error) {
-	var order models.Order
-	query := r.withChildren(r.db.Preload("Items").Preload("Fulfillment"))
-	if err := query.
-		Where("order_no = ? AND user_id = 0 AND guest_email = ? AND guest_password = ? AND parent_id IS NULL", orderNo, email, password).
-		First(&order).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &order, nil
+	return r.getGuestOrder(email, password, nil, "order_no = ? AND parent_id IS NULL", orderNo)
 }
 
 func applyResellerOrderScope(query *gorm.DB, scope ResellerOrderScope) *gorm.DB {
@@ -290,46 +261,17 @@ func (r *GormOrderRepository) GetAnyByOrderNoAndUserScoped(orderNo string, userI
 
 // GetByIDAndGuestScoped 获取游客订单详情，并强制限定当前前台租户范围。
 func (r *GormOrderRepository) GetByIDAndGuestScoped(id uint, email, password string, scope ResellerOrderScope) (*models.Order, error) {
-	var order models.Order
-	query := r.withChildren(r.db.Preload("Items").Preload("Fulfillment"))
-	query = applyResellerOrderScope(query.Where("id = ? AND user_id = 0 AND guest_email = ? AND guest_password = ? AND parent_id IS NULL", id, email, password), scope)
-	if err := query.First(&order).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &order, nil
+	return r.getGuestOrder(email, password, &scope, "id = ? AND parent_id IS NULL", id)
 }
 
 // GetByOrderNoAndGuestScoped 获取游客订单详情（按订单号），并强制限定当前前台租户范围。
 func (r *GormOrderRepository) GetByOrderNoAndGuestScoped(orderNo, email, password string, scope ResellerOrderScope) (*models.Order, error) {
-	var order models.Order
-	query := r.withChildren(r.db.Preload("Items").Preload("Fulfillment"))
-	query = applyResellerOrderScope(query.Where("order_no = ? AND user_id = 0 AND guest_email = ? AND guest_password = ? AND parent_id IS NULL", orderNo, email, password), scope)
-	if err := query.First(&order).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &order, nil
+	return r.getGuestOrder(email, password, &scope, "order_no = ? AND parent_id IS NULL", orderNo)
 }
 
 // GetAnyByOrderNoAndGuestScoped 按订单号查找游客订单（不限父/子），并强制限定当前前台租户范围。
 func (r *GormOrderRepository) GetAnyByOrderNoAndGuestScoped(orderNo, email, password string, scope ResellerOrderScope) (*models.Order, error) {
-	var order models.Order
-	query := r.db.Preload("Items").Preload("Fulfillment").Preload("Children", func(db *gorm.DB) *gorm.DB {
-		return db.Preload("Items").Preload("Fulfillment")
-	})
-	query = applyResellerOrderScope(query.Where("order_no = ? AND user_id = 0 AND guest_email = ? AND guest_password = ?", orderNo, email, password), scope)
-	if err := query.First(&order).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &order, nil
+	return r.getGuestOrder(email, password, &scope, "order_no = ?", orderNo)
 }
 
 // ListChildren 获取子订单列表
@@ -550,46 +492,12 @@ func (r *GormOrderRepository) StatsByUserScoped(filter OrderListFilter, scope Re
 
 // ListByGuest 获取游客订单列表
 func (r *GormOrderRepository) ListByGuest(email, password string, page, pageSize int) ([]models.Order, int64, error) {
-	var total int64
-	if err := r.db.Model(&models.Order{}).
-		Where("user_id = 0 AND guest_email = ? AND guest_password = ? AND parent_id IS NULL", email, password).
-		Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-
-	var orders []models.Order
-	query := r.withChildren(r.db.Preload("Items").Preload("Fulfillment"))
-	if err := query.
-		Where("user_id = 0 AND guest_email = ? AND guest_password = ? AND parent_id IS NULL", email, password).
-		Order("id desc").
-		Limit(pageSize).
-		Offset((page - 1) * pageSize).
-		Find(&orders).Error; err != nil {
-		return nil, 0, err
-	}
-	return orders, total, nil
+	return r.listGuestOrders(email, password, page, pageSize, nil)
 }
 
 // ListByGuestScoped 获取游客订单列表，并强制限定当前前台租户范围。
 func (r *GormOrderRepository) ListByGuestScoped(email, password string, page, pageSize int, scope ResellerOrderScope) ([]models.Order, int64, error) {
-	base := r.db.Model(&models.Order{}).Where("user_id = 0 AND guest_email = ? AND guest_password = ? AND parent_id IS NULL", email, password)
-	base = applyResellerOrderScope(base, scope)
-
-	var total int64
-	if err := base.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-
-	var orders []models.Order
-	query := r.withChildren(base.Session(&gorm.Session{}).Preload("Items").Preload("Fulfillment"))
-	if err := query.
-		Order("id desc").
-		Limit(pageSize).
-		Offset((page - 1) * pageSize).
-		Find(&orders).Error; err != nil {
-		return nil, 0, err
-	}
-	return orders, total, nil
+	return r.listGuestOrders(email, password, page, pageSize, &scope)
 }
 
 // CountPendingByUserID 统计用户待支付的父订单数量

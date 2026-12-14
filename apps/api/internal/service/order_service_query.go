@@ -244,6 +244,10 @@ func (s *OrderService) GetOrderByUser(orderID uint, userID uint) (*models.Order,
 
 // GetOrderByUserForTenant 获取当前租户上下文中的用户订单详情。
 func (s *OrderService) GetOrderByUserForTenant(tenant TenantContext, orderID uint, userID uint) (*models.Order, error) {
+	if orderID == 0 || userID == 0 {
+		return nil, ErrOrderNotFound
+	}
+	s.syncVerifiedGuestOrders(tenant, userID)
 	order, err := s.orderRepo.GetByIDAndUserScoped(orderID, userID, orderScopeFromTenant(tenant))
 	if err != nil {
 		return nil, ErrOrderFetchFailed
@@ -287,9 +291,10 @@ func (s *OrderService) GetOrderByUserOrderNo(orderNo string, userID uint) (*mode
 // GetOrderByUserOrderNoForTenant 按订单号获取当前租户上下文中的用户订单详情。
 func (s *OrderService) GetOrderByUserOrderNoForTenant(tenant TenantContext, orderNo string, userID uint) (*models.Order, error) {
 	orderNo = strings.TrimSpace(orderNo)
-	if orderNo == "" {
+	if userID == 0 || orderNo == "" {
 		return nil, ErrOrderNotFound
 	}
+	s.syncVerifiedGuestOrders(tenant, userID)
 	order, err := s.orderRepo.GetByOrderNoAndUserScoped(orderNo, userID, orderScopeFromTenant(tenant))
 	if err != nil {
 		return nil, ErrOrderFetchFailed
@@ -310,9 +315,10 @@ func (s *OrderService) GetOrderByUserOrderNoForTenant(tenant TenantContext, orde
 // GetAnyOrderByUserOrderNoForTenant 支持父订单或子订单号获取当前租户上下文中的用户订单。
 func (s *OrderService) GetAnyOrderByUserOrderNoForTenant(tenant TenantContext, orderNo string, userID uint) (*models.Order, error) {
 	orderNo = strings.TrimSpace(orderNo)
-	if orderNo == "" {
+	if userID == 0 || orderNo == "" {
 		return nil, ErrOrderNotFound
 	}
+	s.syncVerifiedGuestOrders(tenant, userID)
 	order, err := s.orderRepo.GetAnyByOrderNoAndUserScoped(orderNo, userID, orderScopeFromTenant(tenant))
 	if err != nil {
 		return nil, ErrOrderFetchFailed
@@ -454,6 +460,7 @@ func (s *OrderService) ListOrdersByUserForTenant(tenant TenantContext, filter re
 	if filter.UserID == 0 {
 		return nil, 0, ErrOrderFetchFailed
 	}
+	s.syncVerifiedGuestOrders(tenant, filter.UserID)
 	orders, total, err := s.orderRepo.ListByUserScoped(filter, orderScopeFromTenant(tenant))
 	if err != nil {
 		return nil, 0, ErrOrderFetchFailed
@@ -485,6 +492,7 @@ func (s *OrderService) StatsOrdersByUserForTenant(tenant TenantContext, filter r
 	if filter.UserID == 0 {
 		return nil, ErrOrderFetchFailed
 	}
+	s.syncVerifiedGuestOrders(tenant, filter.UserID)
 	stats, err := s.orderRepo.StatsByUserScoped(filter, orderScopeFromTenant(tenant))
 	if err != nil {
 		return nil, ErrOrderFetchFailed

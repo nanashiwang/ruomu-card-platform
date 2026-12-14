@@ -238,7 +238,8 @@ func (s *WalletService) AdminRefundToWallet(input AdminRefundToWalletInput) (*mo
 			return ErrOrderNotFound
 		}
 		order := *locked
-		if order.UserID == 0 {
+		// 游客订单认领只增加归属，支付时的游客身份仍由原下单邮箱标识。
+		if order.UserID == 0 || order.GuestEmail != "" {
 			return ErrWalletNotSupportedForGuest
 		}
 		if order.PaidAt == nil {
