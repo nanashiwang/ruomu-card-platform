@@ -120,7 +120,9 @@ const oldCodeCooldown = ref(0)
 const newCodeCooldown = ref(0)
 const telegramSectionRef = ref<InstanceType<typeof TelegramBindingSection> | null>(null)
 let cooldownTimer: number | null = null
+let disposed = false
 const telegramCallbackName = '__dujiaoSecurityTelegramBind'
+const isCurrentSession = (tokenAtStart: string) => !disposed && userAuthStore.token === tokenAtStart
 
 const telegramConfig = computed(() => appStore.config?.telegram_auth || null)
 const telegramBotUsername = computed(() => String(telegramConfig.value?.bot_username || '').trim())
@@ -189,7 +191,9 @@ const handleSendOldCode = async () => {
     }
     return
   }
+  const tokenAtStart = userAuthStore.token
   const ok = await userProfileStore.sendChangeEmailCode({ kind: 'old' })
+  if (!isCurrentSession(tokenAtStart)) return
   if (!ok) {
     securityAlert.value = {
       level: 'error',
@@ -214,7 +218,9 @@ const handleSendNewCode = async () => {
     }
     return
   }
+  const tokenAtStart = userAuthStore.token
   const ok = await userProfileStore.sendChangeEmailCode({ kind: 'new', new_email: newEmail })
+  if (!isCurrentSession(tokenAtStart)) return
   if (!ok) {
     securityAlert.value = {
       level: 'error',
@@ -248,7 +254,9 @@ const handleChangeEmail = async () => {
     return
   }
 
+  const tokenAtStart = userAuthStore.token
   const ok = await userProfileStore.changeEmail(payload)
+  if (!isCurrentSession(tokenAtStart)) return
   if (!ok) {
     securityAlert.value = {
       level: 'error',
@@ -299,7 +307,9 @@ const handleChangePassword = async () => {
     ...(needOldPassword ? { old_password: oldPassword } : {}),
     new_password: newPassword,
   }
+  const tokenAtStart = userAuthStore.token
   const ok = await userProfileStore.changePassword(payload)
+  if (!isCurrentSession(tokenAtStart)) return
 
   if (!ok) {
     securityAlert.value = {
@@ -385,7 +395,9 @@ const handleTelegramBind = async (raw: any) => {
     }
     return
   }
+  const tokenAtStart = userAuthStore.token
   const ok = await userProfileStore.bindTelegram(payload)
+  if (!isCurrentSession(tokenAtStart)) return
   if (!ok) {
     securityAlert.value = {
       level: 'error',
@@ -410,7 +422,9 @@ const handleTelegramMiniAppBind = async () => {
     return
   }
 
+  const tokenAtStart = userAuthStore.token
   const ok = await userProfileStore.bindTelegramMiniApp(miniAppInitData.value)
+  if (!isCurrentSession(tokenAtStart)) return
   if (!ok) {
     securityAlert.value = {
       level: 'error',
@@ -449,7 +463,9 @@ const startTelegramOidcBind = async () => {
 
 const handleUnbindTelegram = async () => {
   securityAlert.value = null
+  const tokenAtStart = userAuthStore.token
   const ok = await userProfileStore.unbindTelegram()
+  if (!isCurrentSession(tokenAtStart)) return
   if (!ok) {
     securityAlert.value = {
       level: 'error',
@@ -494,6 +510,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  disposed = true
   const win = window as Window & Record<string, any>
   delete win[telegramCallbackName]
   clearTelegramWidget()

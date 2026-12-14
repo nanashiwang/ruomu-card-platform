@@ -18,7 +18,7 @@
         <Alert v-if="!emailVerificationEnabled" variant="destructive" class="text-center">
           <AlertDescription class="block">
             <p class="text-sm font-medium">{{ t('auth.forgot.disabled') }}</p>
-            <RouterLink to="/auth/login" class="mt-3 inline-block text-sm text-muted-foreground transition-colors hover:text-foreground">{{ t('auth.forgot.backLogin') }}</RouterLink>
+            <RouterLink :to="backRoute" class="mt-3 inline-block text-sm text-muted-foreground transition-colors hover:text-foreground">{{ backLabel }}</RouterLink>
           </AlertDescription>
         </Alert>
 
@@ -84,7 +84,7 @@
       </Card>
 
       <div class="mt-4 text-center">
-        <RouterLink to="/auth/login" class="text-sm text-muted-foreground transition-colors hover:text-foreground">{{ t('auth.forgot.backLogin') }}</RouterLink>
+        <RouterLink :to="backRoute" class="text-sm text-muted-foreground transition-colors hover:text-foreground">{{ backLabel }}</RouterLink>
       </div>
     </div>
   </div>
@@ -105,7 +105,7 @@ import { useForgot } from '../../../composables/useForgot'
 const { t } = useI18n()
 
 const {
-  userAuthStore, brandSiteName, emailVerificationEnabled,
+  userAuthStore, brandSiteName, emailVerificationEnabled, backRoute, backLabel,
   email, code, newPassword, error, sending, countdown,
   captchaPayload, turnstileToken, imageCaptchaRef, turnstileRef,
   captchaProvider, sendCodeCaptchaEnabled, turnstileSiteKey,

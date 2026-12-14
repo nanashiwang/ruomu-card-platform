@@ -1,0 +1,53 @@
+export const guestOrderSyncMessages = {
+  "zh-CN": {
+    "linked": "已找回 {count} 笔游客已付订单，可在此查看并申请发票。",
+    "moreMissing": "还有订单没找到？",
+    "placeholder": "当前账号尚未绑定邮箱。绑定下单邮箱后即可找回游客已付订单。",
+    "unverified": "没找到订单？用下单邮箱和查单密码查一次，再刷新。也可在原浏览器登录，或通过邮件重置密码。",
+    "unverifiedNoReset": "没找到订单？用下单邮箱和查单密码查一次，再刷新，或在原下单浏览器登录。",
+    "failed": "游客订单同步暂未完成，不影响查看现有订单，可稍后重试。",
+    "hint": "游客已付订单登录后可在此申请发票；若有订单未显示，可先去游客查单输入下单邮箱和查单密码查询一次，再返回刷新。",
+    "guestTip": "需要发票？用下单邮箱登录后可在“申请发票”中办理；若未显示，先在此用查单密码查询一次再刷新即可。",
+    "guestLogin": "登录申请发票",
+    "bindEmail": "去绑定邮箱",
+    "guestLookup": "游客查单",
+    "refreshSync": "刷新",
+    "reverifyReset": "通过邮箱重置密码",
+    "retry": "重试",
+    "backToAccount": "返回个人中心"
+  },
+  "zh-TW": {
+    "linked": "已找回 {count} 筆遊客已付訂單，可在此查看並申請發票。",
+    "moreMissing": "還有訂單沒找到？",
+    "placeholder": "目前帳號尚未綁定信箱。綁定下單信箱後即可找回遊客已付訂單。",
+    "unverified": "沒找到訂單？用下單信箱和查單密碼查一次，再重新整理。也可在原瀏覽器登入，或透過郵件重設密碼。",
+    "unverifiedNoReset": "沒找到訂單？用下單信箱和查單密碼查一次，再重新整理，或在原下單瀏覽器登入。",
+    "failed": "遊客訂單同步暫未完成，不影響查看現有訂單，可稍後重試。",
+    "hint": "遊客已付訂單登入後可在此申請發票；若有訂單未顯示，可先至遊客查單輸入下單信箱和查單密碼查詢一次，再返回重新整理。",
+    "guestTip": "需要發票？用下單信箱登入後可在「申請發票」中辦理；若未顯示，先在此用查單密碼查詢一次再重新整理即可。",
+    "guestLogin": "登入申請發票",
+    "bindEmail": "前往綁定信箱",
+    "guestLookup": "遊客查單",
+    "refreshSync": "重新整理",
+    "reverifyReset": "透過信箱重設密碼",
+    "retry": "重試",
+    "backToAccount": "返回個人中心"
+  },
+  "en-US": {
+    "linked": "Found {count} paid guest order(s). You can view them here and request invoices.",
+    "moreMissing": "Still missing an order?",
+    "placeholder": "No email is bound to this account yet. Bind your checkout email to find paid guest orders.",
+    "unverified": "Missing an order? Look it up once with your checkout email and order password, then refresh. You can also sign in from the original browser or reset your password by email.",
+    "unverifiedNoReset": "Missing an order? Look it up once with your checkout email and order password, then refresh, or sign in from the original browser.",
+    "failed": "Guest order sync did not finish. Existing orders are unaffected; please try again.",
+    "hint": "Sign in to request invoices for paid guest orders. If an order is missing, look it up once in Guest Orders with your checkout email and order password, then refresh.",
+    "guestTip": "Need an invoice? Sign in with your checkout email to request one—if an order isn't listed yet, look it up here once and refresh.",
+    "guestLogin": "Sign in to request invoice",
+    "bindEmail": "Bind email",
+    "guestLookup": "Look up guest order",
+    "refreshSync": "Refresh",
+    "reverifyReset": "Reset password via email",
+    "retry": "Retry",
+    "backToAccount": "Back to account"
+  }
+}

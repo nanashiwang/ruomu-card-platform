@@ -1,4 +1,4 @@
-import { userApi } from './client'
+import { userApi, type RequestOptions } from './client'
 import type { CreatePaymentPayload } from './types'
 
 export const userOrderAPI = {
@@ -6,13 +6,30 @@ export const userOrderAPI = {
     getPaymentChannels: (data: any) => userApi.post('/order/payment-channels', data),
     create: (data: any) => userApi.post('/orders', data),
     createAndPay: (data: any) => userApi.post('/orders/create-and-pay', data),
-    list: (params?: any) => userApi.get('/orders', { params }),
-    stats: (params?: any) => userApi.get('/orders/stats', { params }),
-    detail: (orderNo: string, options?: any) => userApi.get(`/orders/${encodeURIComponent(orderNo)}`, options),
+    list: (params?: any, options?: RequestOptions) => userApi.get('/orders', { ...(options || {}), params }),
+    stats: (params?: any, options?: RequestOptions) => userApi.get('/orders/stats', { ...(options || {}), params }),
+    detail: (orderNo: string, options?: RequestOptions) => userApi.get(`/orders/${encodeURIComponent(orderNo)}`, options),
     submitPostPaymentInfo: (orderNo: string, itemId: number, data: { contact_email: string; current_plan: string; order_note: string }) =>
         userApi.put(`/orders/${encodeURIComponent(orderNo)}/items/${itemId}/post-payment-info`, data),
-    cancel: (orderNo: string) => userApi.post(`/orders/${encodeURIComponent(orderNo)}/cancel`),
-    downloadFulfillment: (orderNo: string) => userApi.get(`/orders/${encodeURIComponent(orderNo)}/fulfillment/download`, { blob: true }),
+    cancel: (orderNo: string, options?: RequestOptions) => userApi.post(`/orders/${encodeURIComponent(orderNo)}/cancel`, undefined, options),
+    downloadFulfillment: (orderNo: string, options?: RequestOptions) =>
+        userApi.get(`/orders/${encodeURIComponent(orderNo)}/fulfillment/download`, { ...(options || {}), blob: true }),
+    // 关联同邮箱游客订单：请求体只允许 {} 或 { order_password }，不携带邮箱，且必须显式绑定会话 token
+    syncGuest: (data: { order_password?: string } | undefined, authToken: string) => {
+        const boundToken = typeof authToken === 'string' ? authToken.trim() : ''
+        if (!boundToken) {
+            return Promise.reject(new Error('missing_sync_auth_token'))
+        }
+        const body =
+            typeof data?.order_password === 'string' && data.order_password !== ''
+                ? { order_password: data.order_password }
+                : {}
+        return userApi.post('/orders/sync-guest', body, {
+            silentBusinessError: true,
+            silentError: true,
+            authToken: boundToken,
+        })
+    },
 }
 
 export const guestOrderAPI = {
@@ -20,7 +37,8 @@ export const guestOrderAPI = {
     create: (data: any) => userApi.post('/guest/orders', data),
     createAndPay: (data: any) => userApi.post('/guest/orders/create-and-pay', data),
     list: (params: any) => userApi.get('/guest/orders', { params }),
-    detail: (orderNo: string, params: any, options?: any) => userApi.get(`/guest/orders/${encodeURIComponent(orderNo)}`, { params, ...(options || {}) }),
+    detail: (orderNo: string, params: any, options?: RequestOptions) =>
+        userApi.get(`/guest/orders/${encodeURIComponent(orderNo)}`, { ...(options || {}), params }),
     submitPostPaymentInfo: (orderNo: string, itemId: number, data: { email: string; order_password: string; contact_email: string; current_plan: string; order_note: string }) =>
         userApi.put(`/guest/orders/${encodeURIComponent(orderNo)}/items/${itemId}/post-payment-info`, data),
     downloadFulfillment: (orderNo: string, params: any) => userApi.get(`/guest/orders/${encodeURIComponent(orderNo)}/fulfillment/download`, { params, blob: true }),

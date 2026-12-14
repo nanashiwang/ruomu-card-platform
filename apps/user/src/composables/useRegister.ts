@@ -1,5 +1,5 @@
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useUserAuthStore } from '../stores/userAuth'
 import { useI18n } from 'vue-i18n'
 import { debounceAsync } from '../utils/debounce'
@@ -7,6 +7,7 @@ import { useAppStore } from '../stores/app'
 import type { CaptchaPayload } from '../api'
 import ImageCaptcha from '../components/captcha/ImageCaptcha.vue'
 import TurnstileCaptcha from '../components/captcha/TurnstileCaptcha.vue'
+import { resolveSafeAuthRedirect } from '../utils/guestOrderSync'
 import { useFormValidation, getPasswordStrength } from './useFormValidation'
 
 /**
@@ -15,6 +16,7 @@ import { useFormValidation, getPasswordStrength } from './useFormValidation'
  */
 export function useRegister() {
   const router = useRouter()
+  const route = useRoute()
   const userAuthStore = useUserAuthStore()
   const appStore = useAppStore()
   const { t } = useI18n()
@@ -210,11 +212,18 @@ export function useRegister() {
         code: emailVerificationEnabled.value ? code.value : '',
         agreement_accepted: agreed.value,
       })
-      router.push('/me/orders')
+      await router.push(resolveSafeAuthRedirect(route.query.redirect, '/me/orders'))
     } catch (err: any) {
       error.value = err.message || t('auth.register.errors.registerFailed')
     }
   }
+
+  const loginRoute = computed(() => {
+    const redirect = typeof route.query.redirect === 'string' && route.query.redirect.trim() !== ''
+      ? resolveSafeAuthRedirect(route.query.redirect, '')
+      : ''
+    return redirect ? { path: '/auth/login', query: { redirect } } : '/auth/login'
+  })
 
   const handleSendCode = debounceAsync(performSendCode, 200)
   const handleRegister = debounceAsync(performRegister, 200)
@@ -226,6 +235,7 @@ export function useRegister() {
   return {
     userAuthStore,
     brandSiteName,
+    loginRoute,
     email,
     emailLocalPart,
     selectedEmailDomain,

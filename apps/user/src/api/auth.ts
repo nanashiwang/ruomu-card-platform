@@ -1,4 +1,4 @@
-import { api, userApi } from './client'
+import { api, userApi, type RequestOptions } from './client'
 import type { TelegramAuthPayload, TelegramMiniAppAuthPayload } from './types'
 
 export const userAuthAPI = {
@@ -17,12 +17,13 @@ export const userAuthAPI = {
 }
 
 export const userTotpAPI = {
-    status: () => userApi.get('/me/2fa/status'),
-    setup: () => userApi.post('/me/2fa/setup', {}),
-    enable: (data: { code: string }) => userApi.post('/me/2fa/enable', data),
-    disable: (data: { code?: string; recovery_code?: string }) => userApi.post('/me/2fa/disable', data),
-    regenerateRecoveryCodes: (data: { code: string }) =>
-        userApi.post('/me/2fa/recovery-codes/regenerate', data),
+    status: (options?: RequestOptions) => userApi.get('/me/2fa/status', options),
+    setup: (options?: RequestOptions) => userApi.post('/me/2fa/setup', {}, options),
+    enable: (data: { code: string }, options?: RequestOptions) => userApi.post('/me/2fa/enable', data, options),
+    disable: (data: { code?: string; recovery_code?: string }, options?: RequestOptions) =>
+        userApi.post('/me/2fa/disable', data, options),
+    regenerateRecoveryCodes: (data: { code: string }, options?: RequestOptions) =>
+        userApi.post('/me/2fa/recovery-codes/regenerate', data, options),
 }
 
 export const captchaAPI = {

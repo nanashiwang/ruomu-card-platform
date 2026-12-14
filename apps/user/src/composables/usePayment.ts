@@ -10,6 +10,7 @@ import { debounceAsync } from '../utils/debounce'
 import { copyText } from '../utils/clipboard'
 import { amountToCents, basisPointsToPercent, calculateFeeCents, centsToAmount, rateToBasisPoints } from '../utils/money'
 import { buildSkuDisplayTextFromSnapshot } from '../utils/sku'
+import { parseStoredGuestOrderAuth } from '../utils/guestOrderSync'
 import {
   getCachedPaymentRestorePolicy,
   getPaymentResetPolicy,
@@ -1248,11 +1249,10 @@ export function usePayment() {
       return
     }
     if (!orderNoQuery.value) return
-    const saved = localStorage.getItem('guest_order_auth')
-    const savedAuth = saved ? JSON.parse(saved) : {}
+    const savedAuth = parseStoredGuestOrderAuth(localStorage.getItem('guest_order_auth'))
     guestAuth.value = {
-      email: savedAuth.email || '',
-      order_password: savedAuth.order_password || '',
+      email: savedAuth?.email || '',
+      order_password: savedAuth?.order_password || '',
     }
     loadOrder()
     void loadWallet()

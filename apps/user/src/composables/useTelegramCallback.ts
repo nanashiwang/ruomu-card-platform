@@ -3,6 +3,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useUserAuthStore } from '../stores/userAuth'
 import { userProfileAPI } from '../api'
+import { resolveTelegramOidcCallbackTarget } from '../utils/guestOrderSync'
 
 /**
  * Telegram OIDC 回调页共享逻辑（classic + vault 双模板共用）。
@@ -38,15 +39,8 @@ export function useTelegramCallback() {
         return
       }
       const result = await userAuthStore.telegramOidcLogin({ code, state })
-      if (result?.requiresTotp) {
-        const query: Record<string, string> = { tg2fa: '1' }
-        if (savedRedirect) {
-          query.redirect = savedRedirect
-        }
-        await router.replace({ path: '/auth/login', query })
-        return
-      }
-      await router.replace(savedRedirect || '/me/orders')
+      const target = resolveTelegramOidcCallbackTarget(savedRedirect, Boolean(result?.requiresTotp))
+      await router.replace(target)
     } catch (err: any) {
       errMsg.value = err?.message || t('auth.telegramCallback.failed')
       loading.value = false

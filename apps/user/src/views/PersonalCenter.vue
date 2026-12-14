@@ -82,7 +82,20 @@
             :variant="pageAlertVariant(globalAlert.level)"
             :class="pageAlertToneClass(globalAlert.level)"
           >
-            <AlertDescription>{{ globalAlert.message }}</AlertDescription>
+            <AlertDescription class="flex flex-wrap items-center justify-between gap-3">
+              <span>{{ globalAlert.message }}</span>
+              <Button
+                v-if="globalAlert.level === 'error'"
+                type="button"
+                variant="outline"
+                size="sm"
+                class="rounded-full"
+                :disabled="userProfileStore.loadingProfile"
+                @click="retryGuestOrderSync"
+              >
+                {{ t('guestOrderSync.retry') }}
+              </Button>
+            </AlertDescription>
           </Alert>
 
           <template v-if="currentSection === 'overview'">
@@ -97,7 +110,7 @@
             <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
               <StatCard
                 :label="t('personalCenter.tabs.orders')"
-                :value="userProfileStore.loadingOrders ? '—' : userProfileStore.ordersTotal"
+                :value="recentOrdersLoading ? '—' : userProfileStore.ordersTotal"
                 :icon="ShoppingBag"
                 tone="info"
                 mono
@@ -226,7 +239,9 @@
                 </Button>
               </div>
 
-              <div v-if="userProfileStore.loadingOrders" class="space-y-3">
+              <GuestOrderSyncNotice class="mb-4" @retry="retryGuestOrderSync" />
+
+              <div v-if="recentOrdersLoading" class="space-y-3">
                 <div
                   v-for="idx in 3"
                   :key="idx"
@@ -269,12 +284,12 @@
             </div>
           </template>
 
-          <ProfilePanel v-else-if="currentSection === 'profile'" />
-          <SecurityPanel v-else-if="currentSection === 'security'" />
-          <OrdersPanel v-else-if="currentSection === 'orders'" key="orders" />
-          <OrdersPanel v-else-if="currentSection === 'invoices'" key="invoices" invoice-mode />
-          <WalletPanel v-else-if="currentSection === 'wallet'" />
-          <AffiliatePanel v-else-if="currentSection === 'affiliate'" />
+          <ProfilePanel v-else-if="currentSection === 'profile'" :key="`profile:${sessionKey}`" />
+          <SecurityPanel v-else-if="currentSection === 'security'" :key="`security:${sessionKey}`" />
+          <OrdersPanel v-else-if="currentSection === 'orders'" :key="`orders:${sessionKey}`" />
+          <OrdersPanel v-else-if="currentSection === 'invoices'" :key="`invoices:${sessionKey}`" invoice-mode />
+          <WalletPanel v-else-if="currentSection === 'wallet'" :key="`wallet:${sessionKey}`" />
+          <AffiliatePanel v-else-if="currentSection === 'affiliate'" :key="`affiliate:${sessionKey}`" />
           <div v-else-if="currentSection === 'reseller' && canAccessResellerConsole" class="rounded-2xl border bg-card p-6 shadow-sm">
             <h2 class="text-xl font-bold text-foreground">{{ t('resellerConsole.title') }}</h2>
             <p class="mt-2 text-sm text-muted-foreground">{{ t('resellerConsole.dashboard.description') }}</p>
@@ -282,9 +297,9 @@
               <router-link to="/reseller">{{ t('resellerConsole.nav.dashboard') }}</router-link>
             </Button>
           </div>
-          <GiftCardPanel v-else-if="currentSection === 'giftCard'" />
-          <ApiPanel v-else-if="currentSection === 'api'" />
-          <OrdersPanel v-else />
+          <GiftCardPanel v-else-if="currentSection === 'giftCard'" :key="`giftCard:${sessionKey}`" />
+          <ApiPanel v-else-if="currentSection === 'api'" :key="`api:${sessionKey}`" />
+          <OrdersPanel v-else :key="`fallback:${sessionKey}`" />
         </section>
       </div>
     </div>
@@ -307,6 +322,7 @@ import WalletPanel from './personal/WalletPanel.vue'
 import GiftCardPanel from './personal/GiftCardPanel.vue'
 import AffiliatePanel from './personal/AffiliatePanel.vue'
 import ApiPanel from './personal/ApiPanel.vue'
+import GuestOrderSyncNotice from '../components/order/GuestOrderSyncNotice.vue'
 import { usePersonalCenter, type PersonalSection } from '../composables/usePersonalCenter'
 
 const { t } = useI18n()
@@ -316,8 +332,9 @@ const props = withDefaults(defineProps<{ section?: PersonalSection }>(), {
 })
 
 const {
-  userProfileStore, canAccessResellerConsole, visibleSectionItems, currentSection, globalAlert,
+  userProfileStore, sessionKey, canAccessResellerConsole, visibleSectionItems, currentSection, globalAlert,
   displayInitial, switchSection, statusLabel, statusVariant, formatMoney, formatDate,
   emailVerifiedLabel, emailVerifiedVariant, discountText, isImagePath, levelName,
+  recentOrdersLoading, retryGuestOrderSync,
 } = usePersonalCenter(() => props.section)
 </script>

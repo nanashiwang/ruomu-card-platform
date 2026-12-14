@@ -16,7 +16,7 @@
       <Card class="rounded-3xl p-7 shadow-lg backdrop-blur-sm sm:p-9">
         <div v-if="!registrationEnabled" class="py-8 text-center">
           <p class="text-sm text-muted-foreground">{{ t('auth.register.registrationDisabled') }}</p>
-          <router-link to="/auth/login" class="mt-4 inline-block text-primary hover:underline text-sm font-semibold">
+          <router-link :to="loginRoute" class="mt-4 inline-block text-primary hover:underline text-sm font-semibold">
             {{ t('auth.register.hasAccount') }}
           </router-link>
         </div>
@@ -199,7 +199,7 @@
 
       <div class="mt-4 text-center">
         <router-link
-          to="/auth/login"
+          :to="loginRoute"
           class="text-muted-foreground transition-colors hover:text-foreground text-sm"
         >
           {{ t('auth.register.hasAccount') }}
@@ -225,7 +225,7 @@ import { useRegister } from '../../composables/useRegister'
 const { t } = useI18n()
 
 const {
-  userAuthStore, brandSiteName,
+  userAuthStore, brandSiteName, loginRoute,
   email, emailLocalPart, selectedEmailDomain, password, showPassword, code, agreed,
   passwordStrength, error, sending, countdown,
   captchaPayload, turnstileToken, imageCaptchaRef, turnstileRef,

@@ -56,6 +56,7 @@ import { reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { UserCircle } from 'lucide-vue-next'
 import { pageAlertVariant, pageAlertToneClass, type PageAlert } from '../../utils/alerts'
+import { useUserAuthStore } from '../../stores/userAuth'
 import { useUserProfileStore } from '../../stores/userProfile'
 import PanelHeading from '../../components/shared/PanelHeading.vue'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -66,6 +67,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 
 const { t } = useI18n()
+const userAuthStore = useUserAuthStore()
 const userProfileStore = useUserProfileStore()
 
 const profileForm = reactive({
@@ -76,12 +78,14 @@ const profileForm = reactive({
 const profileAlert = ref<PageAlert | null>(null)
 
 const handleSaveProfile = async () => {
+  const tokenAtStart = userAuthStore.token
   profileAlert.value = null
   const payload = {
     nickname: profileForm.nickname.trim(),
     locale: profileForm.locale,
   }
   const ok = await userProfileStore.saveProfile(payload)
+  if (userAuthStore.token !== tokenAtStart) return
   if (!ok) {
     profileAlert.value = {
       level: 'error',
@@ -98,7 +102,12 @@ const handleSaveProfile = async () => {
 watch(
   () => userProfileStore.profile,
   (profile) => {
-    if (!profile) return
+    if (!profile) {
+      profileForm.nickname = ''
+      profileForm.locale = 'zh-CN'
+      profileAlert.value = null
+      return
+    }
     profileForm.nickname = profile.nickname || ''
     profileForm.locale = profile.locale || 'zh-CN'
   },

@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { userAuthAPI } from '../api'
+import { createAccountSessionKeyTracker } from '../utils/userProfileSession'
 
 export const useUserAuthStore = defineStore('user-auth', () => {
     const router = useRouter()
@@ -19,6 +20,14 @@ export const useUserAuthStore = defineStore('user-auth', () => {
     }
     const user = ref<any>(parsedUser)
     const loading = ref(false)
+    let lastExplicitRenewal: { from: string; to: string } | null = null
+
+    const accountSessionTracker = createAccountSessionKeyTracker({
+        tokenRef: token,
+        userRef: user,
+        isExplicitTokenRenewal: (prev, next) =>
+            Boolean(lastExplicitRenewal && lastExplicitRenewal.from === prev && lastExplicitRenewal.to === next),
+    })
 
     // 2FA 挑战中间状态（不持久化到 localStorage）
     const challengeToken = ref<string>('')
@@ -27,20 +36,55 @@ export const useUserAuthStore = defineStore('user-auth', () => {
     const isAuthenticated = computed(() => !!token.value)
 
     const setToken = (newToken: string) => {
+        if (newToken) {
+            localStorage.setItem('user_token', newToken)
+        } else {
+            localStorage.removeItem('user_token')
+        }
         token.value = newToken
-        localStorage.setItem('user_token', newToken)
+    }
+
+    /** 同账号启用 2FA 等场景续签令牌：核对当前会话与共享 storage 未串号后原地替换，不变更账号级组件 key。 */
+    const renewSessionToken = (newToken: string, expectedCurrentToken?: string): boolean => {
+        const cleanNew = String(newToken || '').trim()
+        const cleanCurrent = String(token.value || '').trim()
+        if (!cleanNew || !cleanCurrent) return false
+        if (expectedCurrentToken !== undefined && cleanCurrent !== String(expectedCurrentToken || '').trim()) {
+            return false
+        }
+        const storageToken = String(localStorage.getItem('user_token') || '').trim()
+        if (storageToken && storageToken !== cleanCurrent) {
+            return false
+        }
+        lastExplicitRenewal = { from: cleanCurrent, to: cleanNew }
+        localStorage.setItem('user_token', cleanNew)
+        token.value = cleanNew
+        return true
     }
 
     const setUser = (newUser: any) => {
-        user.value = newUser
+        if (newUser === null || newUser === undefined) {
+            localStorage.removeItem('user_profile')
+            user.value = null
+            return
+        }
         localStorage.setItem('user_profile', JSON.stringify(newUser))
+        user.value = newUser
+    }
+
+    const applyAuthenticatedSession = (accessToken: string, userData: any) => {
+        lastExplicitRenewal = null
+        // 先同步写入 storage 与 user，再触发 token 响应式切换，确保所有同步观察者读取到一致的新会话状态
+        setUser(userData ?? null)
+        setToken(accessToken || '')
     }
 
     const clearAuth = () => {
-        token.value = ''
-        user.value = null
+        lastExplicitRenewal = null
         localStorage.removeItem('user_token')
         localStorage.removeItem('user_profile')
+        user.value = null
+        token.value = ''
     }
 
     const sendVerifyCode = async (payload: any) => {
@@ -59,9 +103,8 @@ export const useUserAuthStore = defineStore('user-auth', () => {
             const response = await userAuthAPI.register(payload)
             const { token: accessToken, user: userData } = response.data.data
             if (accessToken) {
-                setToken(accessToken)
-            }
-            if (userData) {
+                applyAuthenticatedSession(accessToken, userData)
+            } else if (userData) {
                 setUser(userData)
             }
             return true
@@ -97,8 +140,7 @@ export const useUserAuthStore = defineStore('user-auth', () => {
             })
             const data = response.data.data || {}
             const { token: accessToken, user: userData } = data
-            setToken(accessToken)
-            setUser(userData)
+            applyAuthenticatedSession(accessToken, userData)
             clearChallenge()
             return true
         } finally {
@@ -114,8 +156,7 @@ export const useUserAuthStore = defineStore('user-auth', () => {
         }
         clearChallenge()
         const { token: accessToken, user: userData } = data || {}
-        setToken(accessToken)
-        setUser(userData)
+        applyAuthenticatedSession(accessToken, userData)
         return { requiresTotp: false }
     }
 
@@ -159,15 +200,22 @@ export const useUserAuthStore = defineStore('user-auth', () => {
         }
     }
 
-    const syncUserProfile = (profile: {
-        id?: number
-        email?: string
-        nickname?: string
-        locale?: string
-        email_verified_at?: string | null
-        email_change_mode?: 'bind_only' | 'change_with_old_and_new'
-        password_change_mode?: 'set_without_old' | 'change_with_old'
-    }) => {
+    const syncUserProfile = (
+        profile: {
+            id?: number
+            email?: string
+            nickname?: string
+            locale?: string
+            email_verified_at?: string | null
+            email_change_mode?: 'bind_only' | 'change_with_old_and_new'
+            password_change_mode?: 'set_without_old' | 'change_with_old'
+        },
+        expectedToken?: string,
+    ) => {
+        if (!token.value) return
+        if (expectedToken !== undefined && token.value.trim() !== expectedToken.trim()) return
+        const storageToken = (localStorage.getItem('user_token') || '').trim()
+        if (storageToken && storageToken !== token.value.trim()) return
         const nextUser = { ...(user.value || {}), ...profile }
         setUser(nextUser)
     }
@@ -183,7 +231,12 @@ export const useUserAuthStore = defineStore('user-auth', () => {
         loading,
         challengeToken,
         challengeExpiresAt,
+        accountSessionKey: accountSessionTracker.sessionKey,
         isAuthenticated,
+        setToken,
+        renewSessionToken,
+        setUser,
+        clearAuth,
         sendVerifyCode,
         register,
         login,

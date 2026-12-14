@@ -10,6 +10,7 @@ import { userAuthAPI } from '../api'
 import type { CaptchaPayload, TelegramAuthPayload } from '../api'
 import ImageCaptcha from '../components/captcha/ImageCaptcha.vue'
 import TurnstileCaptcha from '../components/captcha/TurnstileCaptcha.vue'
+import { resolveSafeAuthRedirect, sanitizeTelegramOidcRedirectToStore } from '../utils/guestOrderSync'
 import { useFormValidation } from './useFormValidation'
 
 /**
@@ -99,9 +100,15 @@ export function useLogin() {
     turnstileToken.value = ''
   }
 
+  const registerRoute = computed(() => {
+    const redirect = typeof route.query.redirect === 'string' && route.query.redirect.trim() !== ''
+      ? resolveSafeAuthRedirect(route.query.redirect, '')
+      : ''
+    return redirect ? { path: '/auth/register', query: { redirect } } : '/auth/register'
+  })
+
   const redirectAfterLogin = () => {
-    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/me/orders'
-    return router.push(redirect)
+    return router.push(resolveSafeAuthRedirect(route.query.redirect, '/me/orders'))
   }
 
   const openTelegramMiniAppEntry = () => {
@@ -303,9 +310,9 @@ export function useLogin() {
     error.value = ''
     try {
       sessionStorage.removeItem('tg_oidc_intent')
-      const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
-      if (redirect) {
-        sessionStorage.setItem('tg_oidc_redirect', redirect)
+      const safeRedirect = sanitizeTelegramOidcRedirectToStore(route.query.redirect)
+      if (safeRedirect) {
+        sessionStorage.setItem('tg_oidc_redirect', safeRedirect)
       } else {
         sessionStorage.removeItem('tg_oidc_redirect')
       }
@@ -429,6 +436,7 @@ export function useLogin() {
     showTelegramMiniAppEntry,
     openTelegramMiniAppEntry,
     // actions
+    registerRoute,
     handleLogin,
   }
 }

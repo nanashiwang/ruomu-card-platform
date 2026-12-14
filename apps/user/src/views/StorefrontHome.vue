@@ -53,7 +53,7 @@
         <ol class="steps-grid">
           <li v-for="(step, index) in steps" :key="step.key"><span class="step-number">0{{ index + 1 }}</span><component :is="step.icon" class="step-icon" aria-hidden="true" /><h3>{{ t(`storefront.steps.${step.key}.title`) }}</h3><p>{{ t(`storefront.steps.${step.key}.body`) }}</p></li>
         </ol>
-        <div class="order-callout"><div class="order-symbol"><ClipboardCheck aria-hidden="true" /></div><div><h3>{{ t('storefront.orderCard') }}</h3><p>{{ t('storefront.orderDescription') }}</p></div><RouterLink :to="ordersPath" class="landing-button secondary">{{ t('storefront.orders') }}<ArrowRight aria-hidden="true" /></RouterLink></div>
+        <div class="order-callout"><div class="order-symbol"><ClipboardCheck aria-hidden="true" /></div><div><h3>{{ t('storefront.orderCard') }}</h3><p>{{ t('storefront.orderDescription') }}</p></div><div class="order-actions"><RouterLink :to="ordersPath" class="landing-button secondary">{{ t('storefront.orders') }}<ArrowRight aria-hidden="true" /></RouterLink><RouterLink :to="invoicesPath" class="landing-button secondary">{{ t('invoice.entry') }}<ArrowRight aria-hidden="true" /></RouterLink></div></div>
         <BusinessHoursNotice class="business-notice" />
       </div>
     </section>
@@ -104,6 +104,7 @@ const isVault = computed(() => getActiveTemplate() === 'vault')
 const brandName = computed(() => String(appStore.config?.brand?.site_name || '').trim() || t('common.siteName'))
 const brandDescription = computed(() => getLocalizedText(appStore.config?.brand?.site_description))
 const ordersPath = computed(() => userAuth.isAuthenticated ? '/me/orders' : '/guest/orders')
+const invoicesPath = computed(() => userAuth.isAuthenticated ? '/me/invoices' : { path: '/auth/login', query: { redirect: '/me/invoices' } })
 const builtin = computed(() => appStore.config?.nav_config?.builtin)
 const blogEnabled = computed(() => builtin.value?.blog !== false)
 const noticeEnabled = computed(() => builtin.value?.notice !== false)
@@ -246,7 +247,7 @@ h1 > span { color: var(--landing-accent); }
 .order-symbol { display: grid; place-items: center; width: 46px; height: 46px; color: var(--landing-accent); background: var(--landing-soft); border-radius: 13px; flex-shrink: 0; }
 .order-callout h3 { font-size: 15px; font-weight: 700; }
 .order-callout p { font-size: 12px; line-height: 1.8; color: var(--landing-muted); margin-top: 7px; }
-.order-callout .landing-button { flex-shrink: 0; margin-left: auto; }
+.order-callout .order-actions { display: flex; flex-wrap: wrap; gap: 10px; flex-shrink: 0; margin-left: auto; }
 .business-notice { margin-top: 20px; }
 .faq-section { display: grid; grid-template-columns: 1fr 1.8fr; gap: 80px; }
 .faq-intro .text-link { margin-top: 24px; }
@@ -279,7 +280,7 @@ h1 > span { color: var(--landing-accent); }
   .hero-promise { font-size: 10px; align-items: flex-start; line-height: 1.8; } .hero-promise svg { margin-top: 2px; } .hero-benefits { grid-template-columns: 1fr; gap: 18px; margin-top: 33px; max-width: 310px; } .hero-benefit { padding: 0; gap: 15px; } .hero-benefit + .hero-benefit { border: 0; } .hero-benefit p { max-width: none; } .hero-scroll { margin-top: 17px; }
   .landing-section { padding-block: 52px; } .section-heading { display: block; margin-bottom: 24px; } .section-heading > .text-link, .news-links { margin-top: 19px; } .section-heading h2, .faq-intro h2, .closing-section h2 { font-size: 27px; } .section-heading p:not(.section-eyebrow) { font-size: 13px; }
   .offer-grid { grid-template-columns: 1fr; gap: 16px; } .category-links { gap: 7px; } .category-links a { padding: 7px 11px; } .steps-grid { grid-template-columns: 1fr; gap: 30px; margin-top: 32px; } .steps-grid li { padding-left: 85px; min-height: 90px; } .step-number { position: absolute; left: 0; top: 0; font-size: 52px; } .step-icon { top: 36px; left: 34px; width: 22px; } .steps-grid h3 { font-size: 16px; }
-  .order-callout { padding: 20px; gap: 14px; } .order-callout .landing-button { width: 100%; } .faq-section { grid-template-columns: 1fr; gap: 28px; } .faq-list summary { font-size: 14px; padding-block: 20px; } .news-section { padding-bottom: 52px; } .campaign-section { padding-bottom: 48px; } .campaign { padding: 24px; } .closing-section { padding-block: 50px; }
+  .order-callout { padding: 20px; gap: 14px; } .order-callout .order-actions { width: 100%; } .order-callout .order-actions .landing-button { flex: 1 1 140px; } .faq-section { grid-template-columns: 1fr; gap: 28px; } .faq-list summary { font-size: 14px; padding-block: 20px; } .news-section { padding-bottom: 52px; } .campaign-section { padding-bottom: 48px; } .campaign { padding: 24px; } .closing-section { padding-block: 50px; }
 }
 @media (prefers-reduced-motion: reduce) { .landing-button { transition: none; } .landing-button:hover { transform: none; } }
 </style>

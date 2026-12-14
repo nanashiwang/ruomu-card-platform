@@ -1,4 +1,5 @@
 import i18n from '../i18n'
+import { redactSensitiveLog, shouldClearSessionOnUnauthorized } from '../utils/guestOrderSync'
 
 export const t = (key: string, params?: Record<string, any>) =>
     (params ? i18n.global.t(key, params) : i18n.global.t(key)) as string
@@ -18,11 +19,13 @@ export interface ApiResponse<T = any> {
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || ''
 const API_PREFIX = '/api/v1'
 
-interface RequestOptions {
+export interface RequestOptions {
     params?: Record<string, any>
     headers?: Record<string, string>
     blob?: boolean
     silentBusinessError?: boolean
+    silentError?: boolean
+    authToken?: string
     [key: string]: any
 }
 
@@ -47,10 +50,10 @@ function getHttpErrorMessage(status: number): string {
     switch (status) {
         case 401: return t('common.api.unauthorized')
         case 403: return t('common.api.forbidden')
-        case 404: return t('common.api.notFound')
         case 500: return t('common.api.serverError')
         case 502: return t('common.api.badGateway')
         case 503: return t('common.api.serviceUnavailable')
+        case 404: return t('common.api.notFound')
         default: return t('common.api.requestFailedStatus', { status })
     }
 }
@@ -81,10 +84,27 @@ function createClient(injectAuth: boolean) {
             headers['X-Lang'] = locale
         }
 
+        let requestToken = ''
         if (injectAuth) {
-            const token = localStorage.getItem('user_token')
-            if (token) {
-                headers['Authorization'] = `Bearer ${token}`
+            const hasExplicitToken = typeof opts.authToken === 'string'
+            requestToken = hasExplicitToken ? opts.authToken!.trim() : (localStorage.getItem('user_token') || '').trim()
+            if (requestToken) {
+                headers['Authorization'] = `Bearer ${requestToken}`
+            }
+        }
+
+        const clearAuthIfCurrentSession = () => {
+            if (
+                shouldClearSessionOnUnauthorized({
+                    injectAuth,
+                    isAuthPath: isAuthEndpoint(path),
+                    requestToken,
+                    currentStorageToken: localStorage.getItem('user_token'),
+                })
+            ) {
+                localStorage.removeItem('user_token')
+                localStorage.removeItem('user_profile')
+                window.location.href = '/auth/login'
             }
         }
 
@@ -106,11 +126,11 @@ function createClient(injectAuth: boolean) {
         } catch (err: any) {
             if (err.name === 'AbortError') {
                 const message = t('common.api.networkError')
-                console.error('Request Timeout:', message)
+                if (!opts.silentError) console.error('Request Timeout:', redactSensitiveLog(message))
                 return Promise.reject(new Error(message))
             }
             const message = t('common.api.networkError')
-            console.error('Network Error:', message)
+            if (!opts.silentError) console.error('Network Error:', redactSensitiveLog(message))
             return Promise.reject(new Error(message))
         } finally {
             clearTimeout(timer)
@@ -119,8 +139,11 @@ function createClient(injectAuth: boolean) {
         // Blob response
         if (opts.blob) {
             if (!response.ok) {
+                if (response.status === 401) {
+                    clearAuthIfCurrentSession()
+                }
                 const message = getHttpErrorMessage(response.status)
-                console.error('HTTP Error:', message)
+                if (!opts.silentError) console.error('HTTP Error:', redactSensitiveLog(message))
                 return Promise.reject(new Error(message))
             }
             const blob = await response.blob()
@@ -136,16 +159,12 @@ function createClient(injectAuth: boolean) {
                 const status = response.status
                 const message = getHttpErrorMessage(status)
                 if (status === 401) {
-                    if (injectAuth && !isAuthEndpoint(path)) {
-                        localStorage.removeItem('user_token')
-                        localStorage.removeItem('user_profile')
-                        window.location.href = '/auth/login'
-                    }
+                    clearAuthIfCurrentSession()
                 }
-                console.error('HTTP Error:', message)
+                if (!opts.silentError) console.error('HTTP Error:', redactSensitiveLog(message))
                 return Promise.reject(new Error(message))
             }
-            console.error('API Error: No response data')
+            if (!opts.silentError) console.error('API Error: No response data')
             return Promise.reject(new Error(t('common.api.responseMissing')))
         }
 
@@ -153,28 +172,24 @@ function createClient(injectAuth: boolean) {
         if (!response.ok) {
             const status = response.status
             const message = data?.msg || getHttpErrorMessage(status)
-            if (status === 401 && injectAuth && !isAuthEndpoint(path)) {
-                localStorage.removeItem('user_token')
-                localStorage.removeItem('user_profile')
-                window.location.href = '/auth/login'
+            if (status === 401) {
+                clearAuthIfCurrentSession()
             }
-            console.error('HTTP Error:', message)
+            if (!opts.silentError) console.error('HTTP Error:', redactSensitiveLog(message))
             return Promise.reject(new Error(message))
         }
 
         // Business error check
         if (typeof data.status_code !== 'undefined' && data.status_code !== 0) {
-            if (data.status_code === 401 && injectAuth && !isAuthEndpoint(path)) {
-                localStorage.removeItem('user_token')
-                localStorage.removeItem('user_profile')
-                window.location.href = '/auth/login'
+            if (data.status_code === 401) {
+                clearAuthIfCurrentSession()
                 return Promise.reject(new Error(t('common.api.unauthorized')))
             }
             const fallbackMessage = t('common.api.requestFailed')
             const errorMessage = data.msg || fallbackMessage
-            const silentBusinessError = Boolean(opts.silentBusinessError)
+            const silentBusinessError = Boolean(opts.silentBusinessError || opts.silentError)
             if (!silentBusinessError) {
-                console.error('API Error:', errorMessage)
+                console.error('API Error:', redactSensitiveLog(errorMessage))
             }
             const businessError = new Error(errorMessage) as Error & { silentBusinessError?: boolean }
             businessError.silentBusinessError = silentBusinessError

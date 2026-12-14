@@ -1,49 +1,169 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { userApi } from '@/api/client'
 import { Button } from '@/components/ui/button'
+import { useUserAuthStore } from '@/stores/userAuth'
 import { invoiceIneligibleReason, type InvoiceOrder } from '@/utils/invoice'
+
 const props = defineProps<{ order: InvoiceOrder & { order_no: string } }>()
 const { t } = useI18n()
+const userAuthStore = useUserAuthStore()
+
 const item = ref<any>(null)
 const loaded = ref(false), loading = ref(false), busy = ref(false), error = ref(''), success = ref('')
 const form = reactive({ invoice_type: 'normal', kind: 'personal', title: '', tax_id: '', email: '', note: '' })
-const path = computed(() => `/orders/${encodeURIComponent(props.order.order_no)}/invoice`)
+
+const resetForm = () => {
+  form.invoice_type = 'normal'
+  form.kind = 'personal'
+  form.title = ''
+  form.tax_id = ''
+  form.email = ''
+  form.note = ''
+}
+
+let disposed = false
+let loadSeq = 0
+let actionSeq = 0
+
+const pathForOrder = (orderNo: string) => `/orders/${encodeURIComponent(orderNo)}/invoice`
 const ineligibleReason = computed(() => invoiceIneligibleReason(props.order))
 const eligible = computed(() => !ineligibleReason.value)
 const canApply = computed(() => loaded.value && eligible.value && (!item.value || item.value.status === 'rejected'))
+
 async function load() {
-  loading.value = true; error.value = ''
+  const targetOrderNo = String(props.order?.order_no || '').trim()
+  const tokenAtStart = String(userAuthStore.token || '').trim()
+  const seq = ++loadSeq
+  if (!targetOrderNo || !tokenAtStart) {
+    item.value = null
+    loaded.value = false
+    loading.value = false
+    return
+  }
+  const isCurrent = () =>
+    !disposed &&
+    seq === loadSeq &&
+    String(props.order?.order_no || '').trim() === targetOrderNo &&
+    String(userAuthStore.token || '').trim() === tokenAtStart
+
+  loading.value = true
+  error.value = ''
   try {
-    item.value = (await userApi.get(path.value)).data.data
+    const response = await userApi.get(pathForOrder(targetOrderNo), { authToken: tokenAtStart })
+    if (!isCurrent()) return
+    item.value = response.data.data
+    resetForm()
     if (item.value?.status === 'rejected') {
-      for (const key of Object.keys(form) as (keyof typeof form)[]) form[key] = item.value[key] || (key === 'invoice_type' ? 'normal' : '')
+      for (const key of Object.keys(form) as (keyof typeof form)[]) {
+        form[key] = item.value[key] || (key === 'invoice_type' ? 'normal' : key === 'kind' ? 'personal' : '')
+      }
     }
     loaded.value = true
-  } catch (e: any) { error.value = e.message || t('invoice.error'); loaded.value = false }
-  finally { loading.value = false }
+  } catch (e: any) {
+    if (!isCurrent()) return
+    error.value = e.message || t('invoice.error')
+    loaded.value = false
+  } finally {
+    if (isCurrent()) {
+      loading.value = false
+    }
+  }
 }
+
 async function submit() {
   if (busy.value || !canApply.value) return
-  busy.value = true; error.value = ''; success.value = ''
+  const targetOrderNo = String(props.order?.order_no || '').trim()
+  const tokenAtStart = String(userAuthStore.token || '').trim()
+  if (!targetOrderNo || !tokenAtStart) return
+  const seq = ++actionSeq
+  const isCurrent = () =>
+    !disposed &&
+    seq === actionSeq &&
+    String(props.order?.order_no || '').trim() === targetOrderNo &&
+    String(userAuthStore.token || '').trim() === tokenAtStart
+
+  busy.value = true
+  error.value = ''
+  success.value = ''
   try {
-    item.value = (await userApi.post(path.value, form)).data.data
+    const snapshot = { ...form }
+    const response = await userApi.post(pathForOrder(targetOrderNo), snapshot, { authToken: tokenAtStart })
+    if (!isCurrent()) return
+    item.value = response.data.data
     success.value = t('invoice.submitted')
-  } catch (e: any) { error.value = e.message || t('invoice.error') }
-  finally { busy.value = false }
+  } catch (e: any) {
+    if (!isCurrent()) return
+    error.value = e.message || t('invoice.error')
+  } finally {
+    if (isCurrent()) {
+      busy.value = false
+    }
+  }
 }
+
 async function download() {
-  busy.value = true; error.value = ''
+  const targetOrderNo = String(props.order?.order_no || '').trim()
+  const tokenAtStart = String(userAuthStore.token || '').trim()
+  const targetFileName = item.value?.file_name || `invoice-${targetOrderNo}.pdf`
+  if (!targetOrderNo || !tokenAtStart || busy.value) return
+  const seq = ++actionSeq
+  const isCurrent = () =>
+    !disposed &&
+    seq === actionSeq &&
+    String(props.order?.order_no || '').trim() === targetOrderNo &&
+    String(userAuthStore.token || '').trim() === tokenAtStart
+
+  busy.value = true
+  error.value = ''
   try {
-    const response = await userApi.get(`${path.value}/download`, { blob: true })
+    const response = await userApi.get(`${pathForOrder(targetOrderNo)}/download`, {
+      blob: true,
+      authToken: tokenAtStart,
+    })
+    if (!isCurrent()) return
     const url = URL.createObjectURL(response.data)
-    const a = document.createElement('a'); a.href = url; a.download = item.value.file_name; a.click()
+    const a = document.createElement('a')
+    a.href = url
+    a.download = targetFileName
+    a.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
-  } catch (e: any) { error.value = e.message || t('invoice.error') }
-  finally { busy.value = false }
+  } catch (e: any) {
+    if (!isCurrent()) return
+    error.value = e.message || t('invoice.error')
+  } finally {
+    if (isCurrent()) {
+      busy.value = false
+    }
+  }
 }
+
+watch(
+  [() => String(props.order?.order_no || '').trim(), () => String(userAuthStore.token || '').trim()],
+  ([nextOrderNo, nextToken], [prevOrderNo, prevToken]) => {
+    if (nextOrderNo === prevOrderNo && nextToken === prevToken) return
+    loadSeq += 1
+    actionSeq += 1
+    item.value = null
+    loaded.value = false
+    loading.value = false
+    busy.value = false
+    error.value = ''
+    success.value = ''
+    resetForm()
+    if (nextOrderNo && nextToken) {
+      void load()
+    }
+  },
+)
+
 onMounted(load)
+onUnmounted(() => {
+  disposed = true
+  loadSeq += 1
+  actionSeq += 1
+})
 </script>
 
 <template>

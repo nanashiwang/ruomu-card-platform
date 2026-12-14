@@ -252,7 +252,7 @@
 
       <div v-if="registrationEnabled" class="mt-4 text-center">
         <router-link
-          to="/auth/register"
+          :to="registerRoute"
           class="text-muted-foreground transition-colors hover:text-foreground text-sm"
         >
           {{ t('auth.login.noAccount') }}
@@ -287,7 +287,7 @@ const {
   registrationEnabled, emailVerificationEnabled,
   showTelegramWidget, telegramWidgetRef, showTelegramOidc, startTelegramOidc,
   showMiniAppLoginHint, attemptingMiniAppLogin, showTelegramMiniAppEntry, openTelegramMiniAppEntry,
-  handleLogin,
+  registerRoute, handleLogin,
 } = useLogin()
 
 // 以下三个引用仅通过模板字符串 ref 绑定（相关逻辑在 composable 内），

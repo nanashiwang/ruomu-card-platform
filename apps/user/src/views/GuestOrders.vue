@@ -27,6 +27,10 @@
           </Button>
         </div>
         <p class="text-xs text-muted-foreground mt-3">{{ t('guestOrders.tip') }}</p>
+        <p class="text-xs text-muted-foreground mt-1.5">
+          {{ t('guestOrderSync.guestTip') }}
+          <router-link :to="invoiceEntryRoute" class="font-semibold text-primary hover:underline">{{ t(invoiceEntryLabelKey) }}</router-link>
+        </p>
         <Alert v-if="error" variant="destructive" class="mt-4">
           <AlertDescription>{{ error }}</AlertDescription>
         </Alert>
@@ -103,5 +107,6 @@ const {
   savedAuth, email, orderPassword, orderNo, loading, error, orders, pagination,
   hasSavedAuth, clearSaved, handleSearch, emptyMessage, changePage,
   statusLabel, statusVariant, formatMoney, formatDiscountMoney, hasDiscountAmount, hasDiscount, formatDate,
+  invoiceEntryRoute, invoiceEntryLabelKey,
 } = useGuestOrders()
 </script>

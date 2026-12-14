@@ -1,4 +1,5 @@
 import { invoiceMessages } from './invoice'
+import { guestOrderSyncMessages } from './guestOrderSync'
 import { createI18n } from 'vue-i18n'
 import { storefrontMessages } from './storefront'
 
@@ -6,6 +7,7 @@ import { storefrontMessages } from './storefront'
 const messages = {
     'zh-CN': {
     invoice: invoiceMessages['zh-CN'],
+        guestOrderSync: guestOrderSyncMessages['zh-CN'],
         storefront: storefrontMessages['zh-CN'],
         common: {
             siteName: '若木云卡',
@@ -1749,6 +1751,7 @@ const messages = {
     },
     'zh-TW': {
     invoice: invoiceMessages['zh-TW'],
+        guestOrderSync: guestOrderSyncMessages['zh-TW'],
         storefront: storefrontMessages['zh-TW'],
         common: {
             siteName: '若木云卡',
@@ -3492,6 +3495,7 @@ const messages = {
     },
     'en-US': {
     invoice: invoiceMessages['en-US'],
+        guestOrderSync: guestOrderSyncMessages['en-US'],
         storefront: storefrontMessages['en-US'],
         common: {
             siteName: '若木云卡',

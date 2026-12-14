@@ -65,6 +65,16 @@
           </div>
         </div>
 
+        <div class="rounded-2xl border bg-card shadow-sm p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div>
+            <h2 class="text-lg font-bold text-foreground">{{ t('invoice.title') }}</h2>
+            <p class="text-sm text-muted-foreground mt-1">{{ t('guestOrderSync.guestTip') }}</p>
+          </div>
+          <Button as-child variant="outline" size="sm" class="shrink-0">
+            <router-link :to="invoiceEntryRoute">{{ t(invoiceEntryLabelKey) }}</router-link>
+          </Button>
+        </div>
+
         <div class="rounded-2xl border bg-card shadow-sm p-6">
           <h2 class="text-lg font-bold mb-4">{{ t('orderDetail.amountTitle') }}</h2>
           <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
@@ -433,6 +443,6 @@ const {
   orderItemImage, orderItemSkuText, manualSubmissionRows,
   hasItemDiscount, formatItemDiscountTotal, formatItemPaidAmount, resolvedChildStatus,
   fulfillmentDeliveryLines, instructionBlocks, isFulfillmentTruncated,
-  fulfillmentCopied, handleCopyFulfillment,
+  fulfillmentCopied, handleCopyFulfillment, invoiceEntryRoute, invoiceEntryLabelKey,
 } = useGuestOrderDetail()
 </script>

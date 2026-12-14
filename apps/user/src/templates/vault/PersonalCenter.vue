@@ -41,8 +41,19 @@
 
       <!-- 内容 -->
       <section class="grid min-w-0 gap-[18px]">
-        <div v-if="globalAlert" class="rounded-sm px-3.5 py-3 text-[13px] font-semibold" :class="globalAlert.level === 'error' ? 'bg-destructive/10 text-destructive' : (globalAlert.level === 'success' ? 'bg-[color:var(--teal-soft)] text-[color:var(--teal-strong)]' : 'bg-warning/10 text-warning')">
-          {{ globalAlert.message }}
+        <div v-if="globalAlert" role="alert" class="flex flex-wrap items-center justify-between gap-3 rounded-sm px-3.5 py-3 text-[13px] font-semibold" :class="globalAlert.level === 'error' ? 'bg-destructive/10 text-destructive' : (globalAlert.level === 'success' ? 'bg-[color:var(--teal-soft)] text-[color:var(--teal-strong)]' : 'bg-warning/10 text-warning')">
+          <span>{{ globalAlert.message }}</span>
+          <Button
+            v-if="globalAlert.level === 'error'"
+            type="button"
+            variant="outline"
+            size="sm"
+            class="rounded-full"
+            :disabled="userProfileStore.loadingProfile"
+            @click="retryGuestOrderSync"
+          >
+            {{ t('guestOrderSync.retry') }}
+          </Button>
         </div>
 
         <!-- 概览 -->
@@ -59,7 +70,7 @@
               <div class="grid h-[42px] w-[42px] flex-none place-items-center rounded-xl bg-primary/10 text-primary"><ShoppingBag class="h-5 w-5" /></div>
               <div>
                 <div class="text-xs text-muted-foreground">{{ t('personalCenter.tabs.orders') }}</div>
-                <div class="mt-[3px] text-lg font-extrabold tabular-nums">{{ userProfileStore.loadingOrders ? '—' : userProfileStore.ordersTotal }}</div>
+                <div class="mt-[3px] text-lg font-extrabold tabular-nums">{{ recentOrdersLoading ? '—' : userProfileStore.ordersTotal }}</div>
               </div>
             </div>
             <div class="flex items-center gap-3 rounded-lg border bg-card p-4">
@@ -152,7 +163,8 @@
               <h3 class="text-lg font-bold">{{ t('personalCenter.overview.recentOrdersTitle') }}</h3>
               <Button as-child variant="ghost" size="sm" class="rounded-full"><RouterLink to="/me/orders">{{ t('personalCenter.overview.viewAllOrders') }}</RouterLink></Button>
             </div>
-            <div v-if="userProfileStore.loadingOrders" class="grid gap-2.5">
+            <GuestOrderSyncNotice class="mb-4" @retry="retryGuestOrderSync" />
+            <div v-if="recentOrdersLoading" class="grid gap-2.5">
               <div v-for="idx in 3" :key="idx" class="h-16 rounded-md bg-secondary"></div>
             </div>
             <div v-else-if="userProfileStore.recentOrders.length === 0" class="rounded-md border border-dashed p-[18px] text-[13px] text-muted-foreground">{{ t('personalCenter.overview.emptyOrders') }}</div>
@@ -175,20 +187,20 @@
 
         <!-- 其余面板：复用现有组件（shadcn 风，嵌于 vault 作用域内） -->
         <div v-else class="min-w-0">
-          <ProfilePanel v-if="currentSection === 'profile'" />
-          <SecurityPanel v-else-if="currentSection === 'security'" />
-          <OrdersPanel v-else-if="currentSection === 'orders'" key="orders" />
-          <OrdersPanel v-else-if="currentSection === 'invoices'" key="invoices" invoice-mode />
-          <WalletPanel v-else-if="currentSection === 'wallet'" />
-          <AffiliatePanel v-else-if="currentSection === 'affiliate'" />
+          <ProfilePanel v-if="currentSection === 'profile'" :key="`profile:${sessionKey}`" />
+          <SecurityPanel v-else-if="currentSection === 'security'" :key="`security:${sessionKey}`" />
+          <OrdersPanel v-else-if="currentSection === 'orders'" :key="`orders:${sessionKey}`" />
+          <OrdersPanel v-else-if="currentSection === 'invoices'" :key="`invoices:${sessionKey}`" invoice-mode />
+          <WalletPanel v-else-if="currentSection === 'wallet'" :key="`wallet:${sessionKey}`" />
+          <AffiliatePanel v-else-if="currentSection === 'affiliate'" :key="`affiliate:${sessionKey}`" />
           <div v-else-if="currentSection === 'reseller' && canAccessResellerConsole" class="rounded-xl border bg-card p-[22px]">
             <h2 class="text-lg font-bold">{{ t('resellerConsole.title') }}</h2>
             <p class="mt-2 text-muted-foreground">{{ t('resellerConsole.dashboard.description') }}</p>
             <Button as-child size="sm" class="mt-4 rounded-full"><RouterLink to="/reseller">{{ t('resellerConsole.nav.dashboard') }}</RouterLink></Button>
           </div>
-          <GiftCardPanel v-else-if="currentSection === 'giftCard'" />
-          <ApiPanel v-else-if="currentSection === 'api'" />
-          <OrdersPanel v-else />
+          <GiftCardPanel v-else-if="currentSection === 'giftCard'" :key="`giftCard:${sessionKey}`" />
+          <ApiPanel v-else-if="currentSection === 'api'" :key="`api:${sessionKey}`" />
+          <OrdersPanel v-else :key="`fallback:${sessionKey}`" />
         </div>
       </section>
     </div>
@@ -208,6 +220,7 @@ import WalletPanel from '../../views/personal/WalletPanel.vue'
 import GiftCardPanel from '../../views/personal/GiftCardPanel.vue'
 import AffiliatePanel from '../../views/personal/AffiliatePanel.vue'
 import ApiPanel from '../../views/personal/ApiPanel.vue'
+import GuestOrderSyncNotice from '../../components/order/GuestOrderSyncNotice.vue'
 import { usePersonalCenter, type PersonalSection } from '../../composables/usePersonalCenter'
 
 const { t } = useI18n()
@@ -217,8 +230,9 @@ const props = withDefaults(defineProps<{ section?: PersonalSection }>(), {
 })
 
 const {
-  userProfileStore, canAccessResellerConsole, visibleSectionItems, currentSection, globalAlert,
+  userProfileStore, sessionKey, canAccessResellerConsole, visibleSectionItems, currentSection, globalAlert,
   displayInitial, switchSection, statusLabel, statusVariant, formatMoney, formatDate,
   emailVerifiedLabel, emailVerifiedVariant, discountText, isImagePath, levelName,
+  recentOrdersLoading, retryGuestOrderSync,
 } = usePersonalCenter(() => props.section)
 </script>

@@ -3,6 +3,7 @@ import { useUserAuthStore } from '../stores/userAuth'
 import { useAppStore } from '../stores/app'
 import { useTelegramMiniAppStore } from '../stores/telegramMiniApp'
 import { captureAffiliateFromRoute } from '../utils/affiliate'
+import { resolveSafeAuthRedirect } from '../utils/guestOrderSync'
 import { templateView } from '../templates/registry'
 
 type RouteComponentLoader = () => Promise<unknown>
@@ -312,7 +313,6 @@ const router = createRouter({
             path: '/auth/forgot',
             name: 'user-forgot',
             component: templateView('auth/Forgot', () => import('../views/auth/Forgot.vue')),
-            meta: { userGuest: true }
         },
         {
             path: '/auth/telegram/callback',
@@ -350,7 +350,7 @@ router.beforeEach(async (to, _from, next) => {
     }
     else if (to.meta.userGuest) {
         if (userAuthStore.isAuthenticated) {
-            next('/me/orders')
+            next(resolveSafeAuthRedirect(to.query.redirect, '/me/orders'))
         } else {
             next()
         }

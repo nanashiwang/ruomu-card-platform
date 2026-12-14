@@ -2,7 +2,9 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { guestOrderAPI } from '../api'
+import { useUserAuthStore } from '../stores/userAuth'
 import { debounceAsync } from '../utils/debounce'
+import { parseStoredGuestOrderAuth } from '../utils/guestOrderSync'
 import { useOrderDisplayHelpers } from './useOrderDisplayHelpers'
 
 /**
@@ -12,6 +14,14 @@ export function useGuestOrderDetail() {
   const route = useRoute()
   const router = useRouter()
   const { t } = useI18n()
+  const userAuthStore = useUserAuthStore()
+
+  const invoiceEntryRoute = computed(() =>
+    userAuthStore.isAuthenticated ? '/me/invoices' : { path: '/auth/login', query: { redirect: '/me/invoices' } },
+  )
+  const invoiceEntryLabelKey = computed(() =>
+    userAuthStore.isAuthenticated ? 'invoice.entry' : 'guestOrderSync.guestLogin',
+  )
 
   const loading = ref(true)
   const order = ref<any>(null)
@@ -45,11 +55,10 @@ export function useGuestOrderDetail() {
   }
 
   const loadSavedAuth = () => {
-    const saved = localStorage.getItem('guest_order_auth')
-    const savedAuth = saved ? JSON.parse(saved) : {}
+    const savedAuth = parseStoredGuestOrderAuth(localStorage.getItem('guest_order_auth'))
     auth.value = {
-      email: savedAuth.email || '',
-      order_password: savedAuth.order_password || '',
+      email: savedAuth?.email || '',
+      order_password: savedAuth?.order_password || '',
     }
   }
 
@@ -127,6 +136,8 @@ export function useGuestOrderDetail() {
     clearAuth,
     fulfillmentDownloading,
     handleDownloadFulfillment,
+    invoiceEntryRoute,
+    invoiceEntryLabelKey,
     ...helpers,
   }
 }

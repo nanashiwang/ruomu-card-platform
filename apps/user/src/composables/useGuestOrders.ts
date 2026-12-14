@@ -1,15 +1,25 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { guestOrderAPI } from '../api'
+import { useUserAuthStore } from '../stores/userAuth'
 import { orderStatusVariant, orderStatusLabel } from '../utils/status'
 import { debounceAsync } from '../utils/debounce'
 import { amountToCents } from '../utils/money'
+import { parseStoredGuestOrderAuth } from '../utils/guestOrderSync'
 
 /**
  * 游客订单查询/列表逻辑（classic + vault 共用）。
  */
 export function useGuestOrders() {
   const { t } = useI18n()
+  const userAuthStore = useUserAuthStore()
+
+  const invoiceEntryRoute = computed(() =>
+    userAuthStore.isAuthenticated ? '/me/invoices' : { path: '/auth/login', query: { redirect: '/me/invoices' } },
+  )
+  const invoiceEntryLabelKey = computed(() =>
+    userAuthStore.isAuthenticated ? 'invoice.entry' : 'guestOrderSync.guestLogin',
+  )
 
   const savedAuth = ref<{ email: string; order_password: string }>({ email: '', order_password: '' })
   const email = ref('')
@@ -26,11 +36,10 @@ export function useGuestOrders() {
   })
 
   const loadSavedAuth = () => {
-    const saved = localStorage.getItem('guest_order_auth')
-    const parsed = saved ? JSON.parse(saved) : {}
+    const parsed = parseStoredGuestOrderAuth(localStorage.getItem('guest_order_auth'))
     savedAuth.value = {
-      email: parsed.email || '',
-      order_password: parsed.order_password || '',
+      email: parsed?.email || '',
+      order_password: parsed?.order_password || '',
     }
     email.value = savedAuth.value.email
     orderPassword.value = savedAuth.value.order_password
@@ -189,5 +198,7 @@ export function useGuestOrders() {
     hasDiscountAmount,
     hasDiscount,
     formatDate,
+    invoiceEntryRoute,
+    invoiceEntryLabelKey,
   }
 }

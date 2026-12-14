@@ -33,6 +33,8 @@
 
     <!-- 普通订单 Tab -->
     <template v-if="activeTab === 'product'">
+      <GuestOrderSyncNotice :hint="invoiceMode" @retry="refreshOrdersCurrentPage" />
+
       <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard :label="t('orders.stats.totalMatched')" :value="orderPagination.total" :icon="ShoppingBag" tone="info" mono />
         <StatCard :label="t('orders.stats.currentPage')" :value="orders.length" :icon="Layers" tone="neutral" mono />
@@ -253,14 +255,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ShoppingBag, Layers, Clock, CheckCircle2, Wallet } from 'lucide-vue-next'
 import { userOrderAPI } from '../../api'
 import { walletAPI } from '../../api/wallet'
+import { useUserAuthStore } from '../../stores/userAuth'
 import { orderStatusVariant, orderStatusLabel, type BadgeTone } from '../../utils/status'
 import { debounceAsync } from '../../utils/debounce'
 import { amountToCents } from '../../utils/money'
+import { normalizeAccountEmail } from '../../utils/guestOrderSync'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -272,11 +276,28 @@ import PanelHeading from '../../components/shared/PanelHeading.vue'
 import StatCard from '../../components/shared/StatCard.vue'
 
 import OrderInvoice from '../../components/OrderInvoice.vue'
+import GuestOrderSyncNotice from '../../components/order/GuestOrderSyncNotice.vue'
+import { useGuestOrderSync } from '../../composables/useGuestOrderSync'
 import { invoiceIneligibleReason } from '@/utils/invoice'
 
 withDefaults(defineProps<{ invoiceMode?: boolean }>(), { invoiceMode: false })
 const selectedOrder = ref('')
 const { t } = useI18n()
+const userAuthStore = useUserAuthStore()
+const { ensureGuestOrderSync } = useGuestOrderSync()
+const panelAccountSessionKey = userAuthStore.accountSessionKey
+let disposed = false
+let initialSyncPromise: Promise<unknown> | null = null
+let initialMountDone = false
+let orderLoadSeq = 0
+let orderStatsSeq = 0
+let rechargeLoadSeq = 0
+let rechargeStatsSeq = 0
+
+const isPanelAccountCurrent = () =>
+  !disposed &&
+  panelAccountSessionKey !== 'anon' &&
+  userAuthStore.accountSessionKey === panelAccountSessionKey
 
 
 // ========== Tab 状态 ==========
@@ -335,33 +356,65 @@ const finishedCount = computed(
 )
 
 const loadOrders = async (page = 1) => {
+  const seq = ++orderLoadSeq
+  const tokenAtStart = String(userAuthStore.token || '').trim()
+  if (!tokenAtStart || !isPanelAccountCurrent()) {
+    orders.value = []
+    orderLoading.value = false
+    return
+  }
+  const isCurrent = () =>
+    isPanelAccountCurrent() && seq === orderLoadSeq && String(userAuthStore.token || '').trim() === tokenAtStart
+
   orderLoading.value = true
   orderError.value = ''
+  if (initialSyncPromise) {
+    await initialSyncPromise
+    if (!isCurrent()) return
+  }
   try {
-    const response = await userOrderAPI.list({
-      page,
-      page_size: orderPagination.value.page_size,
-      status: orderFilters.status || undefined,
-      order_no: orderFilters.orderNo || undefined,
-    })
+    const response = await userOrderAPI.list(
+      {
+        page,
+        page_size: orderPagination.value.page_size,
+        status: orderFilters.status || undefined,
+        order_no: orderFilters.orderNo || undefined,
+      },
+      { authToken: tokenAtStart },
+    )
+    if (!isCurrent()) return
     orders.value = response.data.data || []
     orderPagination.value = response.data.pagination || orderPagination.value
     orderLoaded.value = true
+    if (selectedOrder.value && !orders.value.some((item) => item?.order_no === selectedOrder.value)) {
+      selectedOrder.value = ''
+    }
   } catch {
+    if (!isCurrent()) return
     orderError.value = t('invoice.error')
     orders.value = []
   } finally {
-    orderLoading.value = false
+    if (isCurrent()) orderLoading.value = false
   }
-  loadOrderStats()
+  if (isCurrent()) void loadOrderStats(tokenAtStart)
 }
 
 // 按状态聚合的全量统计（不受分页与状态筛选影响，仅复用关键词筛选）
-const loadOrderStats = async () => {
+const loadOrderStats = async (expectedToken?: string) => {
+  const seq = ++orderStatsSeq
+  const tokenAtStart = expectedToken ?? String(userAuthStore.token || '').trim()
+  if (!tokenAtStart || !isPanelAccountCurrent() || String(userAuthStore.token || '').trim() !== tokenAtStart) return
+  const isCurrent = () =>
+    isPanelAccountCurrent() && seq === orderStatsSeq && String(userAuthStore.token || '').trim() === tokenAtStart
   try {
-    const response = await userOrderAPI.stats({ order_no: orderFilters.orderNo || undefined })
+    const response = await userOrderAPI.stats(
+      { order_no: orderFilters.orderNo || undefined },
+      { authToken: tokenAtStart },
+    )
+    if (!isCurrent()) return
     orderStats.value = response.data.data?.by_status || {}
   } catch {
+    if (!isCurrent()) return
     orderStats.value = {}
   }
 }
@@ -387,7 +440,15 @@ const resetOrderFilters = () => {
   orderFilters.status = ''
   loadOrders(1)
 }
-const refreshOrdersCurrentPage = () => loadOrders(orderPagination.value.page)
+// 手动刷新强制重新同步（补抓晚到账或本机新查单凭据的已付游客订单，且仍合并同一时刻请求），并保留失败重试。
+const refreshOrdersCurrentPage = async () => {
+  const tokenAtStart = String(userAuthStore.token || '').trim()
+  if (!tokenAtStart || !isPanelAccountCurrent()) return
+  orderLoading.value = true
+  await ensureGuestOrderSync({ force: true })
+  if (!isPanelAccountCurrent() || String(userAuthStore.token || '').trim() !== tokenAtStart) return
+  await loadOrders(orderPagination.value.page)
+}
 
 const statusLabel = (status: string) => orderStatusLabel(t, status)
 const statusVariant = (status: string) => orderStatusVariant(status)
@@ -411,31 +472,59 @@ const rechargeStatusOptions = computed(() => [
 const rechargePendingCount = computed(() => rechargeStats.value['pending'] || 0)
 
 const loadRechargeOrders = async (page = 1) => {
+  const seq = ++rechargeLoadSeq
+  const tokenAtStart = String(userAuthStore.token || '').trim()
+  if (!tokenAtStart || !isPanelAccountCurrent()) {
+    rechargeOrders.value = []
+    rechargeLoading.value = false
+    return
+  }
+  const isCurrent = () =>
+    isPanelAccountCurrent() &&
+    seq === rechargeLoadSeq &&
+    String(userAuthStore.token || '').trim() === tokenAtStart
   rechargeLoading.value = true
   try {
-    const response = await walletAPI.rechargeOrders({
-      page,
-      page_size: rechargePagination.value.page_size,
-      status: rechargeFilters.status || undefined,
-      recharge_no: rechargeFilters.rechargeNo || undefined,
-    })
+    const response = await walletAPI.rechargeOrders(
+      {
+        page,
+        page_size: rechargePagination.value.page_size,
+        status: rechargeFilters.status || undefined,
+        recharge_no: rechargeFilters.rechargeNo || undefined,
+      },
+      { authToken: tokenAtStart },
+    )
+    if (!isCurrent()) return
     rechargeOrders.value = response.data.data || []
     rechargePagination.value = response.data.pagination || rechargePagination.value
     rechargeLoaded.value = true
   } catch {
+    if (!isCurrent()) return
     rechargeOrders.value = []
   } finally {
-    rechargeLoading.value = false
+    if (isCurrent()) rechargeLoading.value = false
   }
-  loadRechargeStats()
+  if (isCurrent()) void loadRechargeStats(tokenAtStart)
 }
 
 // 按状态聚合的全量统计（不受分页与状态筛选影响，仅复用关键词筛选）
-const loadRechargeStats = async () => {
+const loadRechargeStats = async (expectedToken?: string) => {
+  const seq = ++rechargeStatsSeq
+  const tokenAtStart = expectedToken ?? String(userAuthStore.token || '').trim()
+  if (!tokenAtStart || !isPanelAccountCurrent() || String(userAuthStore.token || '').trim() !== tokenAtStart) return
+  const isCurrent = () =>
+    isPanelAccountCurrent() &&
+    seq === rechargeStatsSeq &&
+    String(userAuthStore.token || '').trim() === tokenAtStart
   try {
-    const response = await walletAPI.rechargeStats({ recharge_no: rechargeFilters.rechargeNo || undefined })
+    const response = await walletAPI.rechargeStats(
+      { recharge_no: rechargeFilters.rechargeNo || undefined },
+      { authToken: tokenAtStart },
+    )
+    if (!isCurrent()) return
     rechargeStats.value = response.data.data?.by_status || {}
   } catch {
+    if (!isCurrent()) return
     rechargeStats.value = {}
   }
 }
@@ -507,11 +596,70 @@ const formatDate = (raw?: string) => {
   return date.toLocaleString()
 }
 
-onMounted(() => {
-  debouncedLoadOrders(1)
+watch(
+  () => String(userAuthStore.token || '').trim(),
+  async (nextToken, prevToken) => {
+    if (disposed || nextToken === prevToken) return
+    debouncedLoadOrders.cancel()
+    debouncedLoadRechargeOrders.cancel()
+    orderLoadSeq += 1
+    orderStatsSeq += 1
+    rechargeLoadSeq += 1
+    rechargeStatsSeq += 1
+    selectedOrder.value = ''
+    orders.value = []
+    orderStats.value = {}
+    orderError.value = ''
+    orderLoaded.value = false
+    orderPagination.value = { page: 1, page_size: 20, total: 0, total_page: 1 }
+    rechargeOrders.value = []
+    rechargeStats.value = {}
+    rechargeLoaded.value = false
+    rechargePagination.value = { page: 1, page_size: 20, total: 0, total_page: 1 }
+    if (!nextToken || !isPanelAccountCurrent()) {
+      orderLoading.value = false
+      rechargeLoading.value = false
+      return
+    }
+    if (activeTab.value === 'product') {
+      orderLoading.value = true
+      await ensureGuestOrderSync()
+      if (!disposed && String(userAuthStore.token || '').trim() === nextToken) {
+        await loadOrders(1)
+      }
+    } else {
+      await loadRechargeOrders(1)
+    }
+  },
+)
+
+watch(
+  () => normalizeAccountEmail(userAuthStore.user?.email),
+  (nextEmail, prevEmail) => {
+    if (!initialMountDone || disposed || !nextEmail || !prevEmail || nextEmail === prevEmail) return
+    void refreshOrdersCurrentPage()
+  },
+)
+
+onMounted(async () => {
+  const tokenAtMount = String(userAuthStore.token || '').trim()
+  // 首读前关联同邮箱游客订单；失败不阻塞正常订单读取。
+  initialSyncPromise = ensureGuestOrderSync()
+  await initialSyncPromise
+  initialSyncPromise = null
+  if (disposed || String(userAuthStore.token || '').trim() !== tokenAtMount) return
+  await loadOrders(1)
+  if (!disposed && String(userAuthStore.token || '').trim() === tokenAtMount) {
+    initialMountDone = true
+  }
 })
 
 onUnmounted(() => {
+  disposed = true
+  orderLoadSeq += 1
+  orderStatsSeq += 1
+  rechargeLoadSeq += 1
+  rechargeStatsSeq += 1
   debouncedLoadOrders.cancel()
   debouncedLoadRechargeOrders.cancel()
 })

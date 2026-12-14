@@ -176,7 +176,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import QRCode from 'qrcode'
 import { userTotpAPI } from '../../api/auth'
@@ -217,6 +217,7 @@ const disableMode = ref<'code' | 'recovery'>('code')
 const disableCode = ref('')
 const disableRecovery = ref('')
 const regenerateCode = ref('')
+let disposed = false
 
 const formatDate = (raw?: string | null) => {
   if (!raw) return '-'
@@ -225,27 +226,39 @@ const formatDate = (raw?: string | null) => {
   return date.toLocaleString()
 }
 
-const refreshStatus = async () => {
+const refreshStatus = async (explicitToken?: string) => {
+  const tokenAtStart = String(explicitToken ?? userAuthStore.token ?? '').trim()
+  const accountKeyAtStart = userAuthStore.accountSessionKey
+  if (!tokenAtStart) return
   try {
-    const res = await userTotpAPI.status()
+    const res = await userTotpAPI.status({ authToken: tokenAtStart })
+    if (disposed || userAuthStore.accountSessionKey !== accountKeyAtStart) return
     status.value = res.data.data
   } catch (err: any) {
+    if (disposed || userAuthStore.accountSessionKey !== accountKeyAtStart) return
     alert.value = { level: 'error', message: err?.message || t('personalCenter.security.twofa.loadFailed') }
   }
 }
 
 const startSetup = async () => {
   alert.value = null
+  const tokenAtStart = String(userAuthStore.token || '').trim()
+  const accountKeyAtStart = userAuthStore.accountSessionKey
+  if (!tokenAtStart) return
   loading.value = true
   try {
-    const res = await userTotpAPI.setup()
+    const res = await userTotpAPI.setup({ authToken: tokenAtStart })
+    if (disposed || userAuthStore.accountSessionKey !== accountKeyAtStart) return
     setupResult.value = res.data.data
     qrcodeDataUrl.value = await QRCode.toDataURL(setupResult.value!.otpauth_url, { width: 240, margin: 1 })
     enableCode.value = ''
   } catch (err: any) {
+    if (disposed || userAuthStore.accountSessionKey !== accountKeyAtStart) return
     alert.value = { level: 'error', message: err?.message || t('personalCenter.security.twofa.setupFailed') }
   } finally {
-    loading.value = false
+    if (!disposed) {
+      loading.value = false
+    }
   }
 }
 
@@ -263,25 +276,46 @@ const submitEnable = async () => {
     alert.value = { level: 'warning', message: t('personalCenter.security.twofa.codeRequired') }
     return
   }
+  const tokenAtStart = String(userAuthStore.token || '').trim()
+  const accountKeyAtStart = userAuthStore.accountSessionKey
+  if (!tokenAtStart) return
   loading.value = true
   try {
-    const res = await userTotpAPI.enable({ code })
+    const res = await userTotpAPI.enable({ code }, { authToken: tokenAtStart })
+    if (
+      disposed ||
+      userAuthStore.accountSessionKey !== accountKeyAtStart ||
+      String(userAuthStore.token || '').trim() !== tokenAtStart
+    ) {
+      return
+    }
+    const storageTokenNow = String(localStorage.getItem('user_token') || '').trim()
+    if (storageTokenNow && storageTokenNow !== tokenAtStart) {
+      return
+    }
     const data = res.data.data || {}
-    recoveryCodes.value = data.recovery_codes || []
+    recoveryCodes.value = Array.isArray(data.recovery_codes) ? data.recovery_codes : []
+    let activeAuthToken = tokenAtStart
     if (data.token) {
-      // 启用 2FA 后旧 token 已失效，立即用服务端返回的新 token 替换，避免被中间件登出
-      localStorage.setItem('user_token', data.token)
-      userAuthStore.token = data.token
+      // 启用 2FA 后旧 token 已失效，在同一账号会话内原地续签新 token，避免被中间件登出且不触发安全面板卸载
+      if (!userAuthStore.renewSessionToken(data.token, tokenAtStart)) {
+        recoveryCodes.value = []
+        return
+      }
+      activeAuthToken = String(data.token).trim()
     }
     setupResult.value = null
     qrcodeDataUrl.value = ''
     enableCode.value = ''
     alert.value = { level: 'success', message: t('personalCenter.security.twofa.enableSuccess') }
-    await refreshStatus()
+    await refreshStatus(activeAuthToken)
   } catch (err: any) {
+    if (disposed || userAuthStore.accountSessionKey !== accountKeyAtStart) return
     alert.value = { level: 'error', message: err?.message || t('personalCenter.security.twofa.enableFailed') }
   } finally {
-    loading.value = false
+    if (!disposed) {
+      loading.value = false
+    }
   }
 }
 
@@ -324,16 +358,23 @@ const submitDisable = async () => {
     }
     payload.recovery_code = rc
   }
+  const tokenAtStart = String(userAuthStore.token || '').trim()
+  const accountKeyAtStart = userAuthStore.accountSessionKey
+  if (!tokenAtStart) return
   loading.value = true
   try {
-    await userTotpAPI.disable(payload)
+    await userTotpAPI.disable(payload, { authToken: tokenAtStart })
+    if (disposed || userAuthStore.accountSessionKey !== accountKeyAtStart) return
     alert.value = { level: 'success', message: t('personalCenter.security.twofa.disableSuccess') }
     resetMode()
-    await refreshStatus()
+    await refreshStatus(tokenAtStart)
   } catch (err: any) {
+    if (disposed || userAuthStore.accountSessionKey !== accountKeyAtStart) return
     alert.value = { level: 'error', message: err?.message || t('personalCenter.security.twofa.disableFailed') }
   } finally {
-    loading.value = false
+    if (!disposed) {
+      loading.value = false
+    }
   }
 }
 
@@ -344,17 +385,24 @@ const submitRegenerate = async () => {
     alert.value = { level: 'warning', message: t('personalCenter.security.twofa.codeRequired') }
     return
   }
+  const tokenAtStart = String(userAuthStore.token || '').trim()
+  const accountKeyAtStart = userAuthStore.accountSessionKey
+  if (!tokenAtStart) return
   loading.value = true
   try {
-    const res = await userTotpAPI.regenerateRecoveryCodes({ code })
+    const res = await userTotpAPI.regenerateRecoveryCodes({ code }, { authToken: tokenAtStart })
+    if (disposed || userAuthStore.accountSessionKey !== accountKeyAtStart) return
     recoveryCodes.value = res.data.data?.recovery_codes || []
     resetMode()
     alert.value = { level: 'success', message: t('personalCenter.security.twofa.regenerateSuccess') }
-    await refreshStatus()
+    await refreshStatus(tokenAtStart)
   } catch (err: any) {
+    if (disposed || userAuthStore.accountSessionKey !== accountKeyAtStart) return
     alert.value = { level: 'error', message: err?.message || t('personalCenter.security.twofa.regenerateFailed') }
   } finally {
-    loading.value = false
+    if (!disposed) {
+      loading.value = false
+    }
   }
 }
 
@@ -372,6 +420,24 @@ const acknowledgeRecoveryCodes = () => {
   recoveryCodes.value = []
 }
 
+watch(
+  () => userAuthStore.accountSessionKey,
+  (nextKey, prevKey) => {
+    if (disposed || nextKey === prevKey) return
+    recoveryCodes.value = []
+    copied.value = false
+    setupResult.value = null
+    qrcodeDataUrl.value = ''
+    enableCode.value = ''
+    status.value = null
+    alert.value = null
+    resetMode()
+    if (nextKey !== 'anon') {
+      void refreshStatus()
+    }
+  },
+)
+
 watch(setupResult, async (val) => {
   if (val) {
     qrcodeDataUrl.value = await QRCode.toDataURL(val.otpauth_url, { width: 240, margin: 1 })
@@ -382,5 +448,10 @@ watch(setupResult, async (val) => {
 
 onMounted(() => {
   refreshStatus()
+})
+
+onUnmounted(() => {
+  disposed = true
+  recoveryCodes.value = []
 })
 </script>

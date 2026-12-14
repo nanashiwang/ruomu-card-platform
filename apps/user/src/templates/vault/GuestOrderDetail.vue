@@ -54,6 +54,16 @@
         </div>
       </div>
 
+      <div class="mb-[18px] flex flex-wrap items-center justify-between gap-4 rounded-xl border bg-card p-[22px]">
+        <div>
+          <h2 class="text-lg font-bold">{{ t('invoice.title') }}</h2>
+          <p class="mt-1 text-sm text-muted-foreground">{{ t('guestOrderSync.guestTip') }}</p>
+        </div>
+        <Button as-child variant="outline" size="sm" class="rounded-full">
+          <RouterLink :to="invoiceEntryRoute">{{ t(invoiceEntryLabelKey) }}</RouterLink>
+        </Button>
+      </div>
+
       <VaultOrderBody
         :order="order"
         variant="guest"
@@ -80,5 +90,6 @@ const {
   loading, order, authError, auth, showAuthForm, handleAuthSubmit, clearAuth,
   fulfillmentDownloading, handleDownloadFulfillment,
   statusLabel, statusVariant, formatDate, formatMoney,
+  invoiceEntryRoute, invoiceEntryLabelKey,
 } = useGuestOrderDetail()
 </script>

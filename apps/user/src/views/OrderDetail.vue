@@ -14,6 +14,8 @@
         <p class="text-muted-foreground text-sm">{{ t('orderDetail.subtitle') }}</p>
       </div>
 
+      <GuestOrderSyncNotice class="mb-6" @retry="debouncedRetryLoadOrder()" />
+
       <!-- Loading Skeleton -->
       <div v-if="loading" class="space-y-6">
         <div class="rounded-2xl border bg-card shadow-sm p-6 space-y-4">
@@ -49,7 +51,7 @@
         icon="alert"
         :title="t('orderDetail.notFound')"
         :action-label="t('errorBoundary.retry')"
-        @action="debouncedLoadOrder()"
+        @action="debouncedRetryLoadOrder()"
       />
 
       <div v-else class="space-y-6">
@@ -433,6 +435,7 @@
 
 <script setup lang="ts">
 import OrderInvoice from '@/components/OrderInvoice.vue'
+import GuestOrderSyncNotice from '../components/order/GuestOrderSyncNotice.vue'
 import { Copy, Check, Download, Info } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { Badge } from '@/components/ui/badge'
@@ -447,7 +450,7 @@ import PostPaymentInfoForm from '../components/order/PostPaymentInfoForm.vue'
 const { t } = useI18n()
 
 const {
-  loading, order, debouncedLoadOrder, cancelOrder,
+  loading, order, debouncedRetryLoadOrder, cancelOrder,
   statusLabel, statusVariant, fulfillmentTypeLabelText, fulfillmentStatusLabelText,
   formatDate, getLocalizedText, formatMoney, formatDiscountMoney, hasDiscountAmount, hasAmount,
   refundReasonText, showRefundRecordsCard, refundRecords, showTimeCard,

@@ -1,12 +1,15 @@
-import { computed, onMounted, ref, type Component } from 'vue'
+import { computed, onMounted, onUnmounted, toRef, type Component } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ReceiptText, Banknote, Home, ShoppingBag, Wallet, Gift, ShieldCheck, UserCircle, Megaphone, Key } from 'lucide-vue-next'
 import { orderStatusLabel, orderStatusVariant } from '../utils/status'
 import type { PageAlert } from '../utils/alerts'
 import { useAppStore } from '../stores/app'
+import { useUserAuthStore } from '../stores/userAuth'
 import { useUserProfileStore } from '../stores/userProfile'
 import type { PublicMemberLevel } from '../api'
+import { createPersonalCenterOverviewController } from '../utils/userProfileSession'
+import { useGuestOrderSync } from './useGuestOrderSync'
 
 export type PersonalSection = 'overview' | 'profile' | 'security' | 'orders' | 'invoices' | 'wallet' | 'giftCard' | 'affiliate' | 'reseller' | 'api'
 
@@ -23,7 +26,9 @@ export function usePersonalCenter(sectionGetter: () => PersonalSection) {
   const router = useRouter()
   const { t, locale } = useI18n()
   const appStore = useAppStore()
+  const userAuthStore = useUserAuthStore()
   const userProfileStore = useUserProfileStore()
+  const { ensureGuestOrderSync, snapshot: guestOrderSyncSnapshot, syncing: guestOrderSyncing } = useGuestOrderSync()
 
   const sectionItems: PersonalSectionItem[] = [
     { key: 'overview', label: 'personalCenter.tabs.overview', icon: Home },
@@ -51,6 +56,7 @@ export function usePersonalCenter(sectionGetter: () => PersonalSection) {
     api: '/me/api',
   }
 
+  const sessionKey = computed(() => userAuthStore.accountSessionKey)
   const canAccessResellerConsole = computed(() => appStore.canAccessResellerConsole)
   const visibleSectionItems = computed(() => {
     return sectionItems.filter((item) => item.key !== 'reseller' || canAccessResellerConsole.value)
@@ -61,12 +67,30 @@ export function usePersonalCenter(sectionGetter: () => PersonalSection) {
     }
     return sectionGetter()
   })
-  const globalAlert = ref<PageAlert | null>(null)
+
+  const overviewController = createPersonalCenterOverviewController({
+    tokenRef: toRef(userAuthStore, 'token'),
+    userEmailGetter: () => String(userAuthStore.user?.email || ''),
+    profileRef: toRef(userProfileStore, 'profile'),
+    profileErrorRef: toRef(userProfileStore, 'profileError'),
+    loadingOrdersRef: toRef(userProfileStore, 'loadingOrders'),
+    syncSnapshotRef: guestOrderSyncSnapshot,
+    syncingRef: guestOrderSyncing,
+    loadProfile: () => userProfileStore.loadProfile(),
+    loadRecentOrders: (limit = 5) => userProfileStore.loadRecentOrders(limit),
+    loadMemberLevels: () => userProfileStore.loadMemberLevels(),
+    ensureGuestOrderSync: (options) => ensureGuestOrderSync(options),
+    getLoadFailedMessage: () => t('personalCenter.common.loadFailed'),
+  })
+
+  const globalAlert = overviewController.globalAlert as import('vue').Ref<PageAlert | null>
+  const recentOrdersLoading = overviewController.recentOrdersLoading
+  const retryGuestOrderSync = overviewController.retryGuestOrderSync
 
   const displayInitial = computed(() => {
     const name = userProfileStore.displayName || ''
     const normalized = name.trim()
-    if (!normalized) return 'U'
+    if (!normalized || normalized === '-') return 'U'
     return normalized.slice(0, 1).toUpperCase()
   })
 
@@ -130,27 +154,17 @@ export function usePersonalCenter(sectionGetter: () => PersonalSection) {
     return level.name[loc] || level.name['zh-CN'] || level.name['en'] || level.slug || t('personalCenter.memberLevel.defaultLevel')
   }
 
-  const initialize = async () => {
-    globalAlert.value = null
-    const [profileOk] = await Promise.all([
-      userProfileStore.loadProfile(),
-      userProfileStore.loadRecentOrders(5),
-      userProfileStore.loadMemberLevels(),
-    ])
-    if (!profileOk) {
-      globalAlert.value = {
-        level: 'error',
-        message: userProfileStore.profileError || t('personalCenter.common.loadFailed'),
-      }
-    }
-  }
-
   onMounted(() => {
-    initialize()
+    void overviewController.initialize()
+  })
+
+  onUnmounted(() => {
+    overviewController.dispose()
   })
 
   return {
     userProfileStore,
+    sessionKey,
     canAccessResellerConsole,
     visibleSectionItems,
     currentSection,
@@ -167,5 +181,7 @@ export function usePersonalCenter(sectionGetter: () => PersonalSection) {
     discountText,
     isImagePath,
     levelName,
+    recentOrdersLoading,
+    retryGuestOrderSync,
   }
 }

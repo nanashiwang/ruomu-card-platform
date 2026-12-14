@@ -13,6 +13,8 @@
       <p class="text-muted-foreground">{{ t('orderDetail.subtitle') }}</p>
     </header>
 
+    <GuestOrderSyncNotice class="mb-[18px]" @retry="debouncedRetryLoadOrder()" />
+
     <!-- Loading -->
     <div v-if="loading" class="rounded-xl border bg-card p-[22px]">
       <div class="mb-4 h-5 w-[35%] rounded bg-secondary"></div>
@@ -23,7 +25,7 @@
     <div v-else-if="!order" class="my-6 flex flex-col items-center gap-3 rounded-xl border border-dashed py-16 text-center text-muted-foreground">
       <AlertCircle class="h-10 w-10 opacity-60" />
       <p>{{ t('orderDetail.notFound') }}</p>
-      <Button class="mt-2 rounded-full" size="sm" @click="debouncedLoadOrder()">{{ t('errorBoundary.retry') }}</Button>
+      <Button class="mt-2 rounded-full" size="sm" @click="debouncedRetryLoadOrder()">{{ t('errorBoundary.retry') }}</Button>
     </div>
 
     <template v-else>
@@ -59,6 +61,7 @@
 
 <script setup lang="ts">
 import OrderInvoice from '@/components/OrderInvoice.vue'
+import GuestOrderSyncNotice from '../../components/order/GuestOrderSyncNotice.vue'
 import { useI18n } from 'vue-i18n'
 import { AlertCircle } from 'lucide-vue-next'
 import { Badge } from '@/components/ui/badge'
@@ -69,7 +72,7 @@ import { useOrderDetail } from '../../composables/useOrderDetail'
 const { t } = useI18n()
 
 const {
-  loading, order, debouncedLoadOrder, cancelOrder, fulfillmentDownloading, handleDownloadFulfillment,
+  loading, order, debouncedRetryLoadOrder, cancelOrder, fulfillmentDownloading, handleDownloadFulfillment,
   statusLabel, statusVariant, formatDate, formatMoney,
 } = useOrderDetail()
 </script>
