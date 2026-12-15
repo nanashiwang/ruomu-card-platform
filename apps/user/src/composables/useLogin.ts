@@ -10,7 +10,11 @@ import { userAuthAPI } from '../api'
 import type { CaptchaPayload, TelegramAuthPayload } from '../api'
 import ImageCaptcha from '../components/captcha/ImageCaptcha.vue'
 import TurnstileCaptcha from '../components/captcha/TurnstileCaptcha.vue'
-import { resolveSafeAuthRedirect, sanitizeTelegramOidcRedirectToStore } from '../utils/guestOrderSync'
+import {
+  resolveAuthSubRouteWithRedirect,
+  resolveSafeAuthRedirect,
+  sanitizeTelegramOidcRedirectToStore,
+} from '../utils/guestOrderSync'
 import { useFormValidation } from './useFormValidation'
 
 /**
@@ -100,12 +104,9 @@ export function useLogin() {
     turnstileToken.value = ''
   }
 
-  const registerRoute = computed(() => {
-    const redirect = typeof route.query.redirect === 'string' && route.query.redirect.trim() !== ''
-      ? resolveSafeAuthRedirect(route.query.redirect, '')
-      : ''
-    return redirect ? { path: '/auth/register', query: { redirect } } : '/auth/register'
-  })
+  const registerRoute = computed(() => resolveAuthSubRouteWithRedirect('/auth/register', route.query.redirect))
+
+  const forgotRoute = computed(() => resolveAuthSubRouteWithRedirect('/auth/forgot', route.query.redirect))
 
   const redirectAfterLogin = () => {
     return router.push(resolveSafeAuthRedirect(route.query.redirect, '/me/orders'))
@@ -380,6 +381,20 @@ export function useLogin() {
     renderTelegramWidget()
   })
 
+  watch(
+    () => userAuthStore.challengeToken,
+    (nextChallenge) => {
+      if (!nextChallenge && step.value === 'totp') {
+        stopChallengeCountdown()
+        step.value = 'password'
+        totpCode.value = ''
+        recoveryCode.value = ''
+        challengeRemainingSeconds.value = 0
+      }
+    },
+    { flush: 'sync' },
+  )
+
   watch([isTelegramMiniApp, miniAppInitData], () => {
     void tryTelegramMiniAppLogin()
   })
@@ -437,6 +452,7 @@ export function useLogin() {
     openTelegramMiniAppEntry,
     // actions
     registerRoute,
+    forgotRoute,
     handleLogin,
   }
 }

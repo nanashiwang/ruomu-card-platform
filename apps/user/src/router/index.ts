@@ -331,6 +331,7 @@ const router = createRouter({
 router.beforeEach(async (to, _from, next) => {
     const userAuthStore = useUserAuthStore()
     const appStore = useAppStore()
+    userAuthStore.ensureStorageSessionConsistency({ redirectToLogin: false })
     void captureAffiliateFromRoute(to)
 
     // Ensure config is loaded before checking template mode

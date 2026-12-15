@@ -242,6 +242,14 @@ export const createSyntheticOrderBackend = (init: {
   return {
     orders,
     getAccountByToken: (token: string) => accountsByToken.get(token) || null,
+    findAccountByEmail: (email: string) => {
+      const target = normEmail(email)
+      if (!target) return null
+      for (const acc of accountsByToken.values()) {
+        if (normEmail(acc.email) === target) return acc
+      }
+      return null
+    },
     rotateAccountToken: (oldToken: string, newToken: string) => {
       const existing = accountsByToken.get(oldToken)
       if (!existing) return null
@@ -249,6 +257,29 @@ export const createSyntheticOrderBackend = (init: {
       const rotated = { ...existing, token: newToken }
       accountsByToken.set(newToken, rotated)
       return rotated
+    },
+    rebindAccountEmail: (token: string, newEmail: string) => {
+      const existing = accountsByToken.get(token)
+      if (!existing) return null
+      existing.email = String(newEmail || '').trim()
+      existing.email_verified_at = '2026-12-15T01:30:00Z'
+      existing.has_verified_receipt = true
+      existing.placeholder_email = false
+      return { ...existing }
+    },
+    registerAccount: (email: string, token = `tok-reg-${Date.now()}`) => {
+      const cleanEmail = String(email || '').trim()
+      const created: SyntheticAccountFixture = {
+        id: 900 + accountsByToken.size + 1,
+        token,
+        email: cleanEmail,
+        nickname: cleanEmail.split('@')[0] || 'NewBuyer',
+        email_verified_at: '2026-12-15T01:40:00Z',
+        has_verified_receipt: true,
+        placeholder_email: false,
+      }
+      accountsByToken.set(token, created)
+      return { ...created }
     },
     syncGuest: (token: string, body: { order_password?: string }) => {
       const acc = accountsByToken.get(token)

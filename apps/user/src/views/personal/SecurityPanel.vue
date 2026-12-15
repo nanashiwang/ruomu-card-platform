@@ -329,7 +329,7 @@ const handleChangePassword = async () => {
       : t('personalCenter.security.setPasswordSuccess'),
   }
 
-  userAuthStore.logout('/auth/login?reason=password_changed')
+  userAuthStore.logoutSession(tokenAtStart, '/auth/login?reason=password_changed')
 }
 
 const buildTelegramPayload = (raw: any): TelegramAuthPayload | null => {

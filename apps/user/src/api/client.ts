@@ -1,5 +1,10 @@
 import i18n from '../i18n'
-import { redactSensitiveLog, shouldClearSessionOnUnauthorized } from '../utils/guestOrderSync'
+import {
+    evaluateUserApiPostResponse,
+    evaluateUserApiPreRequest,
+    isPublicOrAuthUserApiPath,
+    redactSensitiveLog,
+} from '../utils/guestOrderSync'
 
 export const t = (key: string, params?: Record<string, any>) =>
     (params ? i18n.global.t(key, params) : i18n.global.t(key)) as string
@@ -16,7 +21,45 @@ export interface ApiResponse<T = any> {
     }
 }
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || ''
+export interface ClientAuthSessionGuard {
+    getPiniaToken: () => string
+    getPiniaUser: () => unknown
+    evictInMemorySession: () => void
+    clearUnauthorizedSession: (failedToken: string) => void
+}
+
+let activeAuthSessionGuard: ClientAuthSessionGuard | null = null
+
+export const configureClientAuthSessionGuard = (guard: ClientAuthSessionGuard | null) => {
+    activeAuthSessionGuard = guard
+}
+
+const readStorageItem = (key: string): string | null => {
+    try {
+        return localStorage.getItem(key)
+    } catch {
+        return null
+    }
+}
+
+export const hasConsistentAuthenticatedSession = (): boolean => {
+    const guard = activeAuthSessionGuard
+    const decision = evaluateUserApiPreRequest({
+        injectAuth: true,
+        path: '/products',
+        piniaToken: guard ? guard.getPiniaToken() : undefined,
+        piniaUser: guard ? guard.getPiniaUser() : undefined,
+        storageToken: readStorageItem('user_token'),
+        storageProfile: readStorageItem('user_profile'),
+        hasPiniaGuard: Boolean(guard),
+    })
+    if (decision.evictInMemory) {
+        guard?.evictInMemorySession()
+    }
+    return decision.allow && decision.requestToken !== ''
+}
+
+const API_BASE_URL = (import.meta as any).env?.VITE_API_BASE_URL || ''
 const API_PREFIX = '/api/v1'
 
 export interface RequestOptions {
@@ -27,6 +70,16 @@ export interface RequestOptions {
     silentError?: boolean
     authToken?: string
     [key: string]: any
+}
+
+function createBlockedSessionError(): Error & { staleSession: boolean; silentBusinessError: boolean } {
+    const err = new Error(t('common.api.unauthorized')) as Error & {
+        staleSession: boolean
+        silentBusinessError: boolean
+    }
+    err.staleSession = true
+    err.silentBusinessError = true
+    return err
 }
 
 function buildUrl(base: string, path: string, params?: Record<string, any>): string {
@@ -58,9 +111,6 @@ function getHttpErrorMessage(status: number): string {
     }
 }
 
-const isAuthEndpoint = (url: string) =>
-    /\/auth\/(login|register|telegram\/login|telegram\/miniapp\/login|telegram\/oidc\/start|telegram\/oidc\/callback|forgot-password)/.test(url)
-
 function createClient(injectAuth: boolean) {
     const baseURL = `${API_BASE_URL}${API_PREFIX}`
     const timeout = 10000
@@ -84,28 +134,66 @@ function createClient(injectAuth: boolean) {
             headers['X-Lang'] = locale
         }
 
+        const isPublicOrAuthPath = isPublicOrAuthUserApiPath(path)
         let requestToken = ''
-        if (injectAuth) {
-            const hasExplicitToken = typeof opts.authToken === 'string'
-            requestToken = hasExplicitToken ? opts.authToken!.trim() : (localStorage.getItem('user_token') || '').trim()
+        if (injectAuth && !isPublicOrAuthPath) {
+            const guard = activeAuthSessionGuard
+            const pre = evaluateUserApiPreRequest({
+                injectAuth,
+                path,
+                explicitToken: typeof opts.authToken === 'string' ? opts.authToken : undefined,
+                piniaToken: guard ? guard.getPiniaToken() : undefined,
+                piniaUser: guard ? guard.getPiniaUser() : undefined,
+                storageToken: readStorageItem('user_token'),
+                storageProfile: readStorageItem('user_profile'),
+                hasPiniaGuard: Boolean(guard),
+            })
+            if (pre.evictInMemory) {
+                guard?.evictInMemorySession()
+            }
+            if (!pre.allow) {
+                return Promise.reject(createBlockedSessionError())
+            }
+            requestToken = pre.requestToken
             if (requestToken) {
                 headers['Authorization'] = `Bearer ${requestToken}`
             }
         }
 
-        const clearAuthIfCurrentSession = () => {
-            if (
-                shouldClearSessionOnUnauthorized({
-                    injectAuth,
-                    isAuthPath: isAuthEndpoint(path),
-                    requestToken,
-                    currentStorageToken: localStorage.getItem('user_token'),
-                })
-            ) {
-                localStorage.removeItem('user_token')
-                localStorage.removeItem('user_profile')
-                window.location.href = '/auth/login'
+        const evaluatePostBoundary = (isUnauthorized: boolean) => {
+            if (!injectAuth || isPublicOrAuthPath) {
+                return { accept: true, clearUnauthorizedSession: false, evictInMemory: false }
             }
+            const guard = activeAuthSessionGuard
+            const post = evaluateUserApiPostResponse({
+                injectAuth,
+                path,
+                requestToken,
+                isUnauthorized,
+                piniaToken: guard ? guard.getPiniaToken() : undefined,
+                piniaUser: guard ? guard.getPiniaUser() : undefined,
+                storageToken: readStorageItem('user_token'),
+                storageProfile: readStorageItem('user_profile'),
+                hasPiniaGuard: Boolean(guard),
+            })
+            if (post.clearUnauthorizedSession) {
+                if (guard) {
+                    guard.clearUnauthorizedSession(requestToken)
+                } else {
+                    try {
+                        localStorage.removeItem('user_token')
+                        localStorage.removeItem('user_profile')
+                    } catch {
+                        // ignore
+                    }
+                    if (typeof window !== 'undefined') {
+                        window.location.href = '/auth/login'
+                    }
+                }
+            } else if (post.evictInMemory) {
+                guard?.evictInMemorySession()
+            }
+            return post
         }
 
         if (body !== undefined && !(body instanceof FormData)) {
@@ -124,6 +212,9 @@ function createClient(injectAuth: boolean) {
                 signal: controller.signal,
             })
         } catch (err: any) {
+            if (injectAuth && !isPublicOrAuthPath && !evaluatePostBoundary(false).accept) {
+                return Promise.reject(createBlockedSessionError())
+            }
             if (err.name === 'AbortError') {
                 const message = t('common.api.networkError')
                 if (!opts.silentError) console.error('Request Timeout:', redactSensitiveLog(message))
@@ -140,13 +231,24 @@ function createClient(injectAuth: boolean) {
         if (opts.blob) {
             if (!response.ok) {
                 if (response.status === 401) {
-                    clearAuthIfCurrentSession()
+                    const post = evaluatePostBoundary(true)
+                    const message = getHttpErrorMessage(401)
+                    if (!opts.silentError && (isPublicOrAuthPath || post.clearUnauthorizedSession)) {
+                        console.error('HTTP Error:', redactSensitiveLog(message))
+                    }
+                    return Promise.reject(post.clearUnauthorizedSession || isPublicOrAuthPath ? new Error(message) : createBlockedSessionError())
+                }
+                if (!evaluatePostBoundary(false).accept) {
+                    return Promise.reject(createBlockedSessionError())
                 }
                 const message = getHttpErrorMessage(response.status)
                 if (!opts.silentError) console.error('HTTP Error:', redactSensitiveLog(message))
                 return Promise.reject(new Error(message))
             }
             const blob = await response.blob()
+            if (!evaluatePostBoundary(false).accept) {
+                return Promise.reject(createBlockedSessionError())
+            }
             return { data: blob }
         }
 
@@ -159,10 +261,20 @@ function createClient(injectAuth: boolean) {
                 const status = response.status
                 const message = getHttpErrorMessage(status)
                 if (status === 401) {
-                    clearAuthIfCurrentSession()
+                    const post = evaluatePostBoundary(true)
+                    if (!opts.silentError && (isPublicOrAuthPath || post.clearUnauthorizedSession)) {
+                        console.error('HTTP Error:', redactSensitiveLog(message))
+                    }
+                    return Promise.reject(post.clearUnauthorizedSession || isPublicOrAuthPath ? new Error(message) : createBlockedSessionError())
+                }
+                if (!evaluatePostBoundary(false).accept) {
+                    return Promise.reject(createBlockedSessionError())
                 }
                 if (!opts.silentError) console.error('HTTP Error:', redactSensitiveLog(message))
                 return Promise.reject(new Error(message))
+            }
+            if (!evaluatePostBoundary(false).accept) {
+                return Promise.reject(createBlockedSessionError())
             }
             if (!opts.silentError) console.error('API Error: No response data')
             return Promise.reject(new Error(t('common.api.responseMissing')))
@@ -173,7 +285,14 @@ function createClient(injectAuth: boolean) {
             const status = response.status
             const message = data?.msg || getHttpErrorMessage(status)
             if (status === 401) {
-                clearAuthIfCurrentSession()
+                const post = evaluatePostBoundary(true)
+                if (!opts.silentError && (isPublicOrAuthPath || post.clearUnauthorizedSession)) {
+                    console.error('HTTP Error:', redactSensitiveLog(message))
+                }
+                return Promise.reject(post.clearUnauthorizedSession || isPublicOrAuthPath ? new Error(message) : createBlockedSessionError())
+            }
+            if (!evaluatePostBoundary(false).accept) {
+                return Promise.reject(createBlockedSessionError())
             }
             if (!opts.silentError) console.error('HTTP Error:', redactSensitiveLog(message))
             return Promise.reject(new Error(message))
@@ -182,8 +301,15 @@ function createClient(injectAuth: boolean) {
         // Business error check
         if (typeof data.status_code !== 'undefined' && data.status_code !== 0) {
             if (data.status_code === 401) {
-                clearAuthIfCurrentSession()
-                return Promise.reject(new Error(t('common.api.unauthorized')))
+                const post = evaluatePostBoundary(true)
+                return Promise.reject(
+                    post.clearUnauthorizedSession || isPublicOrAuthPath
+                        ? new Error(t('common.api.unauthorized'))
+                        : createBlockedSessionError(),
+                )
+            }
+            if (!evaluatePostBoundary(false).accept) {
+                return Promise.reject(createBlockedSessionError())
             }
             const fallbackMessage = t('common.api.requestFailed')
             const errorMessage = data.msg || fallbackMessage
@@ -194,6 +320,10 @@ function createClient(injectAuth: boolean) {
             const businessError = new Error(errorMessage) as Error & { silentBusinessError?: boolean }
             businessError.silentBusinessError = silentBusinessError
             return Promise.reject(businessError)
+        }
+
+        if (!evaluatePostBoundary(false).accept) {
+            return Promise.reject(createBlockedSessionError())
         }
 
         return { data }

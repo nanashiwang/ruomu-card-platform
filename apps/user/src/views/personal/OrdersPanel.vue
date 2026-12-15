@@ -636,18 +636,24 @@ watch(
 watch(
   () => normalizeAccountEmail(userAuthStore.user?.email),
   (nextEmail, prevEmail) => {
-    if (!initialMountDone || disposed || !nextEmail || !prevEmail || nextEmail === prevEmail) return
+    if (!initialMountDone || disposed || !nextEmail || nextEmail === prevEmail) return
     void refreshOrdersCurrentPage()
   },
 )
 
 onMounted(async () => {
   const tokenAtMount = String(userAuthStore.token || '').trim()
+  const emailAtMount = normalizeAccountEmail(userAuthStore.user?.email)
   // 首读前关联同邮箱游客订单；失败不阻塞正常订单读取。
   initialSyncPromise = ensureGuestOrderSync()
   await initialSyncPromise
   initialSyncPromise = null
   if (disposed || String(userAuthStore.token || '').trim() !== tokenAtMount) return
+  const emailAfterSync = normalizeAccountEmail(userAuthStore.user?.email)
+  if (emailAtMount && emailAfterSync && emailAfterSync !== emailAtMount) {
+    await ensureGuestOrderSync({ force: true })
+    if (disposed || String(userAuthStore.token || '').trim() !== tokenAtMount) return
+  }
   await loadOrders(1)
   if (!disposed && String(userAuthStore.token || '').trim() === tokenAtMount) {
     initialMountDone = true

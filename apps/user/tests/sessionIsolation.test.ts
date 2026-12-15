@@ -2,13 +2,23 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { computed, ref } from 'vue'
 import {
+  CACHED_USER_PROFILE_ALLOWED_KEYS,
   createAccountSessionKeyTracker,
   createPersonalCenterOverviewController,
   createUserProfileSession,
+  evaluateCrossTabStorageChange,
+  parseAndSanitizeStoredUserProfile,
+  reconcileInitialAuthStorage,
+  sanitizeCachedUserProfile,
   type OverviewSyncSnapshot,
   type ProfileSessionUserData,
 } from '../src/utils/userProfileSession.ts'
 import { createOrderDetailController } from '../src/utils/orderDetailSession.ts'
+import {
+  captureForgotSessionSnapshot,
+  createGuestOrderSyncSession,
+  type GuestOrderSyncPayload,
+} from '../src/utils/guestOrderSync.ts'
 
 const deferred = <T>() => {
   let resolve!: (value: T) => void
@@ -366,4 +376,382 @@ test('accountSessionKey never embeds raw token, stays stable across same-account
   userRef.value = null
   tokenRef.value = ''
   assert.equal(tracker.sessionKey.value, 'anon')
+})
+
+test('changeEmail invalidates in-flight GET /me and saveProfile Promises/loading states, blocks old-email guest password resend, and links new email', async () => {
+  const tokenRef = ref('tok-rebind-7')
+  const userRef = ref<any>({ id: 7, email: 'old@example.com', email_verified_at: null })
+  let storedProfile = JSON.stringify({ id: 7, email: 'old@example.com' })
+  const slowGetMe = deferred<ProfileSessionUserData>()
+  const freshGetMe = deferred<ProfileSessionUserData>()
+  const slowSaveProfile = deferred<ProfileSessionUserData>()
+  let getMeCallCount = 0
+
+  const profileStore = createUserProfileSession({
+    tokenRef,
+    syncUserProfile: (data, expectedToken) => {
+      if (expectedToken === tokenRef.value) {
+        const sanitized = sanitizeCachedUserProfile({ ...userRef.value, ...data })
+        userRef.value = sanitized
+        storedProfile = JSON.stringify(sanitized)
+      }
+    },
+    fetchCurrentProfile: () => {
+      getMeCallCount += 1
+      return getMeCallCount === 1 ? slowGetMe.promise : freshGetMe.promise
+    },
+    updateProfile: () => slowSaveProfile.promise,
+    sendChangeEmailCode: async () => {},
+    changeEmail: async () => ({
+      id: 7,
+      email: 'new@example.com',
+      nickname: 'ReboundUser',
+      email_verified_at: '2026-12-15T02:00:00Z',
+    }),
+    changePassword: async () => {},
+    listOrders: async () => ({ items: [], total: 0 }),
+    listMemberLevels: async () => [],
+    listLoginLogs: async () => [],
+    getTelegramBinding: async () => ({ bound: false }),
+    bindTelegram: async () => ({ bound: true }),
+    bindTelegramMiniApp: async () => ({ bound: true }),
+    unbindTelegram: async () => {},
+  })
+
+  const sentSyncCalls: Array<{ payload: GuestOrderSyncPayload; token: string }> = []
+  const firstOldEmailSync = deferred<unknown>()
+  let guestStored: string | null = null
+
+  const syncSession = createGuestOrderSyncSession({
+    tokenRef,
+    userRef,
+    readStorageToken: () => tokenRef.value,
+    readStoredProfile: () => storedProfile,
+    readStoredAuth: () => guestStored,
+    loadProfile: () => profileStore.loadProfile(),
+    request: (payload, token) => {
+      sentSyncCalls.push({ payload, token })
+      if (sentSyncCalls.length === 1) return firstOldEmailSync.promise
+      return Promise.resolve({ email_verified: true, placeholder_email: false, linked_count: 1 })
+    },
+  })
+  const syncState = syncSession.useSession()
+
+  // 1. Start slow GET /me, slow saveProfile, and an in-flight sync + queued password sync for old@example.com
+  const staleProfilePromise = profileStore.loadProfile()
+  const staleSavePromise = profileStore.saveProfile({ nickname: 'OldNick' })
+  assert.equal(profileStore.loadingProfile.value, true)
+  assert.equal(profileStore.savingProfile.value, true)
+
+  const initialOldSync = syncState.ensureGuestOrderSync()
+  guestStored = JSON.stringify({ email: 'old@example.com', order_password: 'OldEmailSecretPassword!1' })
+  const queuedOldPasswordSync = syncState.ensureGuestOrderSync()
+  assert.equal(sentSyncCalls.length, 1)
+
+  // 2. Email rebind succeeds BEFORE slow GET /me, slow saveProfile, or initialOldSync resolves!
+  assert.equal(await profileStore.changeEmail({ new_email: 'new@example.com', new_code: '888888' }), true)
+  assert.equal(profileStore.loadingProfile.value, false, 'changeEmail must clear stale loadingProfile')
+  assert.equal(profileStore.savingProfile.value, false, 'changeEmail must clear stale savingProfile')
+  assert.equal(profileStore.profile.value?.email, 'new@example.com')
+  assert.equal(userRef.value?.email, 'new@example.com')
+
+  // Subsequent loadProfile() must NOT reuse invalidated inFlightProfile Promise!
+  const freshProfilePromise = profileStore.loadProfile()
+  assert.notEqual(freshProfilePromise, staleProfilePromise)
+  assert.equal(profileStore.loadingProfile.value, true)
+
+  // 3. New email can immediately sync without waiting on old email's pending request and without sending old password
+  const newEmailSyncResult = await syncState.ensureGuestOrderSync({ force: true })
+  assert.deepEqual(newEmailSyncResult, { email_verified: true, placeholder_email: false, linked_count: 1 })
+
+  // 4. Now resolve all stale pre-rebind requests with old@example.com -> MUST be completely ignored!
+  slowGetMe.resolve({ id: 7, email: 'old@example.com', nickname: 'StaleMe' })
+  slowSaveProfile.resolve({ id: 7, email: 'old@example.com', nickname: 'StaleSave' })
+  firstOldEmailSync.resolve({ email_verified: false, placeholder_email: false, linked_count: 0 })
+
+  assert.equal(await staleProfilePromise, false)
+  assert.equal(await staleSavePromise, false)
+  assert.equal(await initialOldSync, null)
+  assert.equal(await queuedOldPasswordSync, null)
+
+  assert.equal(profileStore.loadingProfile.value, true, 'stale GET /me finally must not clear fresh loadProfile loading state')
+  assert.equal(profileStore.profile.value?.email, 'new@example.com')
+  assert.equal(userRef.value?.email, 'new@example.com')
+
+  freshGetMe.resolve({ id: 7, email: 'new@example.com', nickname: 'ReboundUser', email_verified_at: '2026-12-15T02:00:00Z' })
+  assert.equal(await freshProfilePromise, true)
+  assert.equal(profileStore.loadingProfile.value, false)
+
+  // Verify old@example.com's order_password was NEVER sent!
+  assert.equal(
+    sentSyncCalls.some((c) => c.payload.order_password === 'OldEmailSecretPassword!1'),
+    false,
+    'stale profile or queued sync must never send old email guest order password',
+  )
+})
+
+test('cross-tab storage evaluator evicts stale session and challenge on logout/switch/clear without affecting unrelated keys', () => {
+  // Unrelated key (e.g. locale) leaves session & challenge untouched
+  assert.deepEqual(
+    evaluateCrossTabStorageChange({
+      key: 'locale',
+      piniaToken: 'tok-A',
+      piniaUser: { id: 1, email: 'alice@example.com' },
+      hasChallenge: false,
+      storageToken: 'tok-A',
+      storageProfile: JSON.stringify({ id: 1, email: 'alice@example.com' }),
+    }),
+    { clearChallenge: false, evictInMemory: false, syncedProfile: null },
+  )
+
+  // Other tab logged out (user_token removed)
+  assert.deepEqual(
+    evaluateCrossTabStorageChange({
+      key: 'user_token',
+      piniaToken: 'tok-A',
+      piniaUser: { id: 1, email: 'alice@example.com' },
+      hasChallenge: true,
+      storageToken: null,
+      storageProfile: null,
+    }),
+    { clearChallenge: true, evictInMemory: true, syncedProfile: null },
+  )
+
+  // Other tab switched account (tok-A -> tok-B)
+  assert.deepEqual(
+    evaluateCrossTabStorageChange({
+      key: 'user_token',
+      piniaToken: 'tok-A',
+      piniaUser: { id: 1, email: 'alice@example.com' },
+      hasChallenge: false,
+      storageToken: 'tok-B',
+      storageProfile: JSON.stringify({ id: 2, email: 'bob@example.com' }),
+    }),
+    { clearChallenge: true, evictInMemory: true, syncedProfile: null },
+  )
+
+  // Other tab cleared storage while this tab was on unauthenticated 2FA challenge step
+  assert.deepEqual(
+    evaluateCrossTabStorageChange({
+      key: null,
+      piniaToken: '',
+      piniaUser: null,
+      hasChallenge: true,
+      storageToken: null,
+      storageProfile: null,
+    }),
+    { clearChallenge: true, evictInMemory: false, syncedProfile: null },
+  )
+})
+
+test('user_profile whitelist strips total_spent/total_recharged and upgrades legacy cache while profile store keeps member upgradeProgress', async () => {
+  const legacyRaw = JSON.stringify({
+    id: 2,
+    email: 'bob@example.com',
+    nickname: 'Bob',
+    email_verified_at: '2026-12-15T00:00:00Z',
+    locale: 'zh-CN',
+    member_level_id: 1,
+    total_spent: '188.50',
+    total_recharged: '500.00',
+    email_change_mode: 'change_with_old_and_new',
+    password_change_mode: 'change_with_old',
+    wallet_balance: '9999.00',
+  })
+
+  const upgraded = parseAndSanitizeStoredUserProfile(legacyRaw)
+  assert.equal(upgraded.needsStorageRewrite, true)
+  assert.ok(upgraded.profile)
+  assert.equal('total_spent' in (upgraded.profile as Record<string, unknown>), false)
+  assert.equal('total_recharged' in (upgraded.profile as Record<string, unknown>), false)
+  assert.equal('wallet_balance' in (upgraded.profile as Record<string, unknown>), false)
+  for (const key of Object.keys(upgraded.profile!)) {
+    assert.ok((CACHED_USER_PROFILE_ALLOWED_KEYS as readonly string[]).includes(key), `unexpected cached key: ${key}`)
+  }
+
+  const cleanJson = JSON.stringify(upgraded.profile)
+  assert.equal(parseAndSanitizeStoredUserProfile(cleanJson).needsStorageRewrite, false)
+
+  // Member upgrade progress continues to read total_spent & total_recharged from userProfileStore in memory
+  const tokenRef = ref('tok-bob')
+  const profileStore = createUserProfileSession({
+    tokenRef,
+    syncUserProfile: () => {},
+    fetchCurrentProfile: async () => ({
+      id: 2,
+      email: 'bob@example.com',
+      nickname: 'Bob',
+      member_level_id: 1,
+      total_recharged: '150.00',
+      total_spent: '80.00',
+    }),
+    updateProfile: async () => ({ id: 2, email: 'bob@example.com' }),
+    sendChangeEmailCode: async () => {},
+    changeEmail: async () => ({ id: 2, email: 'bob@example.com' }),
+    changePassword: async () => {},
+    listOrders: async () => ({ items: [], total: 0 }),
+    listMemberLevels: async () => [
+      {
+        id: 1,
+        name: { 'zh-CN': '标准会员' },
+        slug: 'standard',
+        icon: '',
+        discount_rate: 100,
+        recharge_threshold: 0,
+        spend_threshold: 0,
+        is_default: true,
+        sort_order: 1,
+      },
+      {
+        id: 2,
+        name: { 'zh-CN': '黄金会员' },
+        slug: 'gold',
+        icon: '',
+        discount_rate: 95,
+        recharge_threshold: 300,
+        spend_threshold: 200,
+        is_default: false,
+        sort_order: 2,
+      },
+    ],
+    listLoginLogs: async () => [],
+    getTelegramBinding: async () => ({ bound: false }),
+    bindTelegram: async () => ({ bound: true }),
+    bindTelegramMiniApp: async () => ({ bound: true }),
+    unbindTelegram: async () => {},
+  })
+
+  await Promise.all([profileStore.loadProfile(), profileStore.loadMemberLevels()])
+  assert.deepEqual(profileStore.upgradeProgress.value, {
+    rechargePercent: 50,
+    spendPercent: 40,
+    recharged: 150,
+    spent: 80,
+    rechargeThreshold: 300,
+    spendThreshold: 200,
+  })
+})
+
+test('reconcileInitialAuthStorage removes orphan legacy financial user_profile when user_token is absent while preserving business storage and concurrent sessions', () => {
+  const createMemoryStorage = (seed: Record<string, string>) => {
+    const map = new Map<string, string>(Object.entries(seed))
+    return {
+      map,
+      adapter: {
+        getItem: (key: string) => (map.has(key) ? map.get(key)! : null),
+        setItem: (key: string, value: string) => {
+          map.set(key, String(value))
+        },
+        removeItem: (key: string) => {
+          map.delete(key)
+        },
+      },
+    }
+  }
+
+  // 1. Orphan legacy financial user_profile with NO user_token -> user_profile deleted completely, business keys untouched
+  const orphanFinancial = createMemoryStorage({
+    user_profile: JSON.stringify({
+      id: 1,
+      email: 'former@example.com',
+      nickname: 'FormerAccount',
+      member_level_id: 2,
+      total_spent: '988.50',
+      total_recharged: '1500.00',
+      wallet_balance: '420.00',
+    }),
+    guest_order_auth: JSON.stringify({ email: 'guest@example.com', order_password: 'GuestSecret!1' }),
+    cart_items: JSON.stringify([{ productId: 99, skuId: 991, quantity: 1 }]),
+    locale: 'zh-CN',
+    'dj-storefront-template': 'vault',
+  })
+
+  const bootStateNoToken = reconcileInitialAuthStorage(orphanFinancial.adapter)
+  assert.deepEqual(bootStateNoToken, { token: '', user: null })
+  assert.equal(orphanFinancial.adapter.getItem('user_token'), null)
+  assert.equal(orphanFinancial.adapter.getItem('user_profile'), null, 'orphan user_profile must be completely removed')
+  assert.equal(
+    orphanFinancial.adapter.getItem('guest_order_auth'),
+    JSON.stringify({ email: 'guest@example.com', order_password: 'GuestSecret!1' }),
+    'guest_order_auth business data must never be deleted',
+  )
+  assert.equal(
+    orphanFinancial.adapter.getItem('cart_items'),
+    JSON.stringify([{ productId: 99, skuId: 991, quantity: 1 }]),
+    'cart_items business data must never be deleted',
+  )
+  assert.equal(orphanFinancial.adapter.getItem('locale'), 'zh-CN')
+  assert.equal(orphanFinancial.adapter.getItem('dj-storefront-template'), 'vault')
+
+  // Unauthenticated forgot-password session baseline is immediately consistent after orphan profile cleanup
+  const forgotBaseline = captureForgotSessionSnapshot({
+    piniaToken: bootStateNoToken.token,
+    piniaUser: bootStateNoToken.user,
+    storageToken: orphanFinancial.adapter.getItem('user_token'),
+    storageProfile: orphanFinancial.adapter.getItem('user_profile'),
+  })
+  assert.equal(forgotBaseline.wasAuthenticated, false)
+  assert.equal(forgotBaseline.consistentAtStart, true)
+
+  // 2. Whitespace-only user_token + orphan white-listed user_profile -> both purged cleanly
+  const whitespaceTokenStorage = createMemoryStorage({
+    user_token: '   ',
+    user_profile: JSON.stringify({ id: 1, email: 'former@example.com', nickname: 'FormerAccount' }),
+  })
+  assert.deepEqual(reconcileInitialAuthStorage(whitespaceTokenStorage.adapter), { token: '', user: null })
+  assert.equal(whitespaceTokenStorage.adapter.getItem('user_token'), null)
+  assert.equal(whitespaceTokenStorage.adapter.getItem('user_profile'), null)
+
+  // 3. Concurrent cross-tab login before re-check -> never deletes the newly written session's user_profile
+  let tokenReadCount = 0
+  const concurrentMap = new Map<string, string>([
+    ['user_profile', JSON.stringify({ id: 9, email: 'newtab@example.com', nickname: 'NewTabUser' })],
+  ])
+  const concurrentState = reconcileInitialAuthStorage({
+    getItem: (key: string) => {
+      if (key === 'user_token') {
+        tokenReadCount += 1
+        if (tokenReadCount >= 2) {
+          concurrentMap.set('user_token', 'tok-concurrent-new')
+        }
+      }
+      return concurrentMap.has(key) ? concurrentMap.get(key)! : null
+    },
+    setItem: (key: string, value: string) => {
+      concurrentMap.set(key, value)
+    },
+    removeItem: (key: string) => {
+      concurrentMap.delete(key)
+    },
+  })
+  assert.deepEqual(concurrentState, { token: '', user: null })
+  assert.equal(concurrentMap.get('user_token'), 'tok-concurrent-new')
+  assert.ok(concurrentMap.get('user_profile')?.includes('newtab@example.com'))
+
+  // 4. Active user_token + legacy financial user_profile -> sanitizes in place and strips total_spent/total_recharged
+  const activeLegacy = createMemoryStorage({
+    user_token: 'tok-active-bob',
+    user_profile: JSON.stringify({
+      id: 2,
+      email: 'bob@example.com',
+      nickname: 'Bob',
+      member_level_id: 1,
+      total_spent: '320.00',
+      total_recharged: '600.00',
+      wallet_balance: '280.00',
+    }),
+  })
+  const activeBoot = reconcileInitialAuthStorage(activeLegacy.adapter)
+  assert.equal(activeBoot.token, 'tok-active-bob')
+  assert.deepEqual(activeBoot.user, {
+    id: 2,
+    email: 'bob@example.com',
+    nickname: 'Bob',
+    member_level_id: 1,
+  })
+  const persistedActiveProfile = JSON.parse(activeLegacy.adapter.getItem('user_profile') || '{}')
+  assert.equal('total_spent' in persistedActiveProfile, false)
+  assert.equal('total_recharged' in persistedActiveProfile, false)
+  assert.equal('wallet_balance' in persistedActiveProfile, false)
+  assert.equal(persistedActiveProfile.email, 'bob@example.com')
 })

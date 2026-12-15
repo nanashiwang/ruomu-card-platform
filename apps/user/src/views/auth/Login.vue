@@ -185,7 +185,7 @@
             </label>
             <router-link
               v-if="emailVerificationEnabled"
-              to="/auth/forgot"
+              :to="forgotRoute"
               class="font-medium text-muted-foreground transition-colors hover:text-foreground"
             >
               {{ t('auth.login.forgot') }}
@@ -287,7 +287,7 @@ const {
   registrationEnabled, emailVerificationEnabled,
   showTelegramWidget, telegramWidgetRef, showTelegramOidc, startTelegramOidc,
   showMiniAppLoginHint, attemptingMiniAppLogin, showTelegramMiniAppEntry, openTelegramMiniAppEntry,
-  registerRoute, handleLogin,
+  registerRoute, forgotRoute, handleLogin,
 } = useLogin()
 
 // 以下三个引用仅通过模板字符串 ref 绑定（相关逻辑在 composable 内），

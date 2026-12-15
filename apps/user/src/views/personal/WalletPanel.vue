@@ -355,10 +355,19 @@ const changePage = (page: number) => {
 }
 
 const refreshCurrentPage = async () => {
-  await Promise.all([
-    loadWallet(),
-    loadTransactions(pagination.value.page),
-  ])
+  try {
+    await Promise.all([
+      loadWallet(),
+      loadTransactions(pagination.value.page),
+    ])
+  } catch (err: any) {
+    if (!err?.staleSession) {
+      walletAlert.value = {
+        level: 'error',
+        message: err?.message || t('personalCenter.wallet.errors.loadFailed'),
+      }
+    }
+  }
 }
 
 // 支付网关回调可能带 recharge_no 回到 /me/wallet，重定向到充值详情页

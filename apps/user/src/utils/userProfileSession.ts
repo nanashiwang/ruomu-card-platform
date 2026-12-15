@@ -55,6 +55,215 @@ export interface ProfileSessionLoginLogItem {
   created_at?: string
 }
 
+export interface CachedUserProfileData {
+  id?: number
+  email?: string
+  nickname?: string
+  email_verified_at?: string | null
+  locale?: string
+  member_level_id?: number
+}
+
+export const CACHED_USER_PROFILE_ALLOWED_KEYS = [
+  'id',
+  'email',
+  'nickname',
+  'email_verified_at',
+  'locale',
+  'member_level_id',
+] as const
+
+const ALLOWED_CACHED_PROFILE_KEY_SET = new Set<string>(CACHED_USER_PROFILE_ALLOWED_KEYS)
+
+/**
+ * 持久化到 localStorage['user_profile'] 的严格白名单清洗：
+ * - 仅保留账号识别与界面展示所需的最小字段；
+ * - 剔除 total_spent / total_recharged 等财务累计及任何非白名单字段。
+ */
+export const sanitizeCachedUserProfile = (raw: unknown): CachedUserProfileData | null => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const rec = raw as Record<string, unknown>
+  const out: CachedUserProfileData = {}
+  let hasField = false
+
+  if (typeof rec.id === 'number' && Number.isFinite(rec.id) && rec.id > 0) {
+    out.id = Math.trunc(rec.id)
+    hasField = true
+  } else if (typeof rec.id === 'string' && /^\d+$/.test(rec.id.trim()) && Number(rec.id.trim()) > 0) {
+    out.id = Number(rec.id.trim())
+    hasField = true
+  }
+
+  if (typeof rec.email === 'string') {
+    out.email = rec.email.trim()
+    hasField = true
+  }
+
+  if (typeof rec.nickname === 'string') {
+    out.nickname = rec.nickname
+    hasField = true
+  }
+
+  if (rec.email_verified_at === null || typeof rec.email_verified_at === 'string') {
+    out.email_verified_at = rec.email_verified_at
+    hasField = true
+  }
+
+  if (typeof rec.locale === 'string' && rec.locale.trim() !== '') {
+    out.locale = rec.locale.trim()
+    hasField = true
+  }
+
+  if (typeof rec.member_level_id === 'number' && Number.isFinite(rec.member_level_id) && rec.member_level_id >= 0) {
+    out.member_level_id = Math.trunc(rec.member_level_id)
+    hasField = true
+  } else if (typeof rec.member_level_id === 'string' && /^\d+$/.test(rec.member_level_id.trim())) {
+    out.member_level_id = Number(rec.member_level_id.trim())
+    hasField = true
+  }
+
+  return hasField ? out : null
+}
+
+/**
+ * 解析并升级已有 localStorage['user_profile'] 老缓存：
+ * 若旧缓存包含 total_spent / total_recharged 等非白名单字段或格式异常，标记 needsStorageRewrite 立即重写或清理。
+ */
+export const parseAndSanitizeStoredUserProfile = (
+  rawStored: string | null,
+): { profile: CachedUserProfileData | null; needsStorageRewrite: boolean } => {
+  if (rawStored === null || rawStored === '') {
+    return { profile: null, needsStorageRewrite: false }
+  }
+  if (rawStored === 'undefined' || rawStored.trim() === '') {
+    return { profile: null, needsStorageRewrite: true }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rawStored)
+  } catch {
+    return { profile: null, needsStorageRewrite: true }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { profile: null, needsStorageRewrite: true }
+  }
+  const sanitized = sanitizeCachedUserProfile(parsed)
+  if (!sanitized) {
+    return { profile: null, needsStorageRewrite: true }
+  }
+  const rawKeys = Object.keys(parsed as Record<string, unknown>)
+  const hasDisallowedKey = rawKeys.some((key) => !ALLOWED_CACHED_PROFILE_KEY_SET.has(key))
+  const canonicalJson = JSON.stringify(sanitized)
+  return {
+    profile: sanitized,
+    needsStorageRewrite: hasDisallowedKey || canonicalJson !== rawStored,
+  }
+}
+
+export interface AuthStorageAdapter {
+  getItem: (key: string) => string | null
+  setItem: (key: string, value: string) => void
+  removeItem: (key: string) => void
+}
+
+export interface InitialAuthStorageState {
+  token: string
+  user: CachedUserProfileData | null
+}
+
+/**
+ * 启动时对齐共享 localStorage 中的 user_token 与 user_profile：
+ * - 无有效 user_token（缺失、空串或纯空白）时：浏览器共享存储不存在有效登录态，
+ *   按登出存储策略删除残留 user_profile（及纯空白 user_token），彻底清除 total_spent / total_recharged
+ *   等旧财务字段与前账号资料，同时保留 guest_order_auth、cart_items、locale 等业务数据；
+ *   删除前复核最新 user_token 仍为空，防止误删并发写入的新会话资料。
+ * - 有有效 user_token 时：按严格白名单清洗升级旧 user_profile，并在复核 token 一致后回写或移除无效缓存。
+ */
+export const reconcileInitialAuthStorage = (storage: AuthStorageAdapter): InitialAuthStorageState => {
+  const rawStoredToken = storage.getItem('user_token')
+  const initialToken = String(rawStoredToken || '').trim()
+  const rawStoredUser = storage.getItem('user_profile')
+
+  if (!initialToken) {
+    if (String(storage.getItem('user_token') || '').trim() === '') {
+      if (rawStoredToken !== null) {
+        storage.removeItem('user_token')
+      }
+      if (rawStoredUser !== null || storage.getItem('user_profile') !== null) {
+        storage.removeItem('user_profile')
+      }
+    }
+    return { token: '', user: null }
+  }
+
+  const { profile: sanitized, needsStorageRewrite } = parseAndSanitizeStoredUserProfile(rawStoredUser)
+  if (needsStorageRewrite && String(storage.getItem('user_token') || '').trim() === initialToken) {
+    if (sanitized) {
+      storage.setItem('user_profile', JSON.stringify(sanitized))
+    } else {
+      storage.removeItem('user_profile')
+    }
+  }
+  return { token: initialToken, user: sanitized }
+}
+
+export interface CrossTabStorageCheckInput {
+  key: string | null
+  piniaToken: string
+  piniaUser: unknown
+  hasChallenge: boolean
+  storageToken: string | null
+  storageProfile: string | null
+}
+
+export interface CrossTabStorageDecision {
+  clearChallenge: boolean
+  evictInMemory: boolean
+  syncedProfile: CachedUserProfileData | null
+}
+
+/**
+ * 跨标签页 window 'storage' 事件响应判定：
+ * - 另一标签退出、切换账号或清空 storage 时，立即清空本标签旧登录态与旧 2FA 挑战，且绝不回写/删除另一标签的 storage；
+ * - 无关存储键（如 locale、guest_order_auth 等）不影响当前登录会话。
+ */
+export const evaluateCrossTabStorageChange = (input: CrossTabStorageCheckInput): CrossTabStorageDecision => {
+  if (input.key !== null && input.key !== 'user_token' && input.key !== 'user_profile') {
+    return { clearChallenge: false, evictInMemory: false, syncedProfile: null }
+  }
+  const cleanPinia = typeof input.piniaToken === 'string' ? input.piniaToken.trim() : ''
+  const cleanStorage = typeof input.storageToken === 'string' ? input.storageToken.trim() : ''
+  const clearChallenge =
+    input.hasChallenge &&
+    (input.key === null || input.key === 'user_token' || cleanStorage !== cleanPinia || cleanStorage !== '')
+
+  if (!cleanPinia) {
+    return { clearChallenge, evictInMemory: false, syncedProfile: null }
+  }
+
+  if (!cleanStorage || cleanStorage !== cleanPinia) {
+    return { clearChallenge: true, evictInMemory: true, syncedProfile: null }
+  }
+
+  if (input.storageProfile !== null && input.storageProfile !== '') {
+    const parsed = parseAndSanitizeStoredUserProfile(input.storageProfile)
+    if (!parsed.profile) {
+      return { clearChallenge: true, evictInMemory: true, syncedProfile: null }
+    }
+    const piniaIdentity = extractAccountIdentity(input.piniaUser)
+    const storedIdentity = extractAccountIdentity(parsed.profile)
+    if (piniaIdentity.id && storedIdentity.id && piniaIdentity.id !== storedIdentity.id) {
+      return { clearChallenge: true, evictInMemory: true, syncedProfile: null }
+    }
+    if (piniaIdentity.email && storedIdentity.email && piniaIdentity.email !== storedIdentity.email) {
+      return { clearChallenge: true, evictInMemory: true, syncedProfile: null }
+    }
+    return { clearChallenge, evictInMemory: false, syncedProfile: parsed.profile }
+  }
+
+  return { clearChallenge, evictInMemory: false, syncedProfile: null }
+}
+
 export interface AccountSessionKeyTrackerDeps {
   tokenRef: Ref<string>
   userRef: Ref<unknown>
@@ -378,6 +587,19 @@ export const createUserProfileSession = <
     securityError.value = ''
   }
 
+  const invalidateStaleProfileOperations = (options?: { includeSaveAndEmailCode?: boolean }) => {
+    profileSeq += 1
+    inFlightProfile = null
+    loadingProfile.value = false
+    profileError.value = ''
+    if (options?.includeSaveAndEmailCode) {
+      saveProfileSeq += 1
+      savingProfile.value = false
+      sendCodeSeq += 1
+      sendingCode.value = false
+    }
+  }
+
   const loadMemberLevels = async () => {
     try {
       const levels = await deps.listMemberLevels()
@@ -444,6 +666,7 @@ export const createUserProfileSession = <
     try {
       const data = await deps.updateProfile(payload, tokenAtStart)
       if (!isCurrent()) return false
+      invalidateStaleProfileOperations()
       profile.value = data
       deps.syncUserProfile(data, tokenAtStart)
       return true
@@ -493,6 +716,7 @@ export const createUserProfileSession = <
     try {
       const data = await deps.changeEmail(payload, tokenAtStart)
       if (!isCurrent()) return false
+      invalidateStaleProfileOperations({ includeSaveAndEmailCode: true })
       profile.value = data
       deps.syncUserProfile(data, tokenAtStart)
       return true
@@ -786,7 +1010,7 @@ export const createPersonalCenterOverviewController = (deps: PersonalCenterOverv
 
     const profileTask = deps.loadProfile().then((ok) => {
       if (!isCurrentInit()) return ok
-      if (!ok) {
+      if (!ok && !deps.profileRef.value) {
         globalAlert.value = {
           level: 'error',
           message: deps.profileErrorRef.value || deps.getLoadFailedMessage(),
@@ -809,8 +1033,8 @@ export const createPersonalCenterOverviewController = (deps: PersonalCenterOverv
     const [profileOk] = await Promise.all([profileTask, ordersTask])
     if (!isCurrentInit()) return
 
-    if (profileOk && normalizeEmail(deps.userEmailGetter()) !== emailBefore) {
-      await deps.ensureGuestOrderSync()
+    if ((profileOk || Boolean(deps.profileRef.value)) && normalizeEmail(deps.userEmailGetter()) !== emailBefore) {
+      await deps.ensureGuestOrderSync({ force: true })
       if (isCurrentInit()) {
         await deps.loadRecentOrders(5)
       }
@@ -874,7 +1098,7 @@ export const createPersonalCenterOverviewController = (deps: PersonalCenterOverv
     () => normalizeEmail(deps.userEmailGetter()),
     async (nextEmail, prevEmail) => {
       if (disposed || initSyncSettledForSeq !== initSeq || initSeq === 0) return
-      if (!nextEmail || !prevEmail || nextEmail === prevEmail) return
+      if (!nextEmail || nextEmail === prevEmail) return
       const tokenAtStart = currentToken()
       if (!tokenAtStart) return
       await deps.ensureGuestOrderSync({ force: true })

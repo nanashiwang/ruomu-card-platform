@@ -1038,6 +1038,7 @@ const messages = {
                 errors: {
                     emailRequired: '请先输入邮箱',
                     sendCodeFailed: '验证码发送失败',
+                    currentAccountEmailOnly: '已登录状态下仅可重置当前账号绑定的邮箱，如需重置其他账号请先退出登录',
                     resetFailed: '重置失败，请检查输入',
                 },
             },
@@ -2855,6 +2856,7 @@ const messages = {
                 errors: {
                     emailRequired: '請先輸入信箱',
                     sendCodeFailed: '驗證碼發送失敗',
+                    currentAccountEmailOnly: '已登入狀態下僅可重設目前帳號綁定的信箱，如需重設其他帳號請先登出',
                     resetFailed: '重設失敗，請檢查輸入',
                 },
             },
@@ -4599,6 +4601,7 @@ const messages = {
                 errors: {
                     emailRequired: 'Please enter email first',
                     sendCodeFailed: 'Failed to send code',
+                    currentAccountEmailOnly: 'While signed in, you can only reset the email bound to your current account. Sign out first to reset another account.',
                     resetFailed: 'Reset failed, please check input',
                 },
             },

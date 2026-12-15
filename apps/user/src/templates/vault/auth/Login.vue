@@ -125,7 +125,7 @@
               <input v-model="rememberMe" type="checkbox" class="h-4 w-4 accent-[var(--ui-accent)]" />
               {{ t('auth.login.rememberMe') }}
             </label>
-            <RouterLink v-if="emailVerificationEnabled" to="/auth/forgot" class="font-medium text-muted-foreground transition-colors hover:text-primary">
+            <RouterLink v-if="emailVerificationEnabled" :to="forgotRoute" class="font-medium text-muted-foreground transition-colors hover:text-primary">
               {{ t('auth.login.forgot') }}
             </RouterLink>
           </div>
@@ -202,7 +202,7 @@ const {
   registrationEnabled, emailVerificationEnabled,
   showTelegramWidget, telegramWidgetRef, showTelegramOidc, startTelegramOidc,
   showMiniAppLoginHint, attemptingMiniAppLogin, showTelegramMiniAppEntry, openTelegramMiniAppEntry,
-  registerRoute, handleLogin,
+  registerRoute, forgotRoute, handleLogin,
 } = useLogin()
 
 // 以下三个引用仅通过模板字符串 ref 绑定（相关逻辑在 composable 内），显式标记避免 noUnusedLocals 误报。

@@ -5,19 +5,26 @@ import {
   buildGuestOrderSyncPayload,
   canApplyForgotSessionEffect,
   captureForgotSessionSnapshot,
+  createForgotPasswordController,
   createGuestOrderSyncCoordinator,
   createGuestOrderSyncSession,
+  evaluateUserApiPostResponse,
+  evaluateUserApiPreRequest,
   guestOrderSyncAccountKey,
   guestOrderSyncNotices,
   isAuthTokenConsistent,
+  isForgotEmailAllowedForSession,
+  isPublicOrAuthUserApiPath,
   isStoredProfileConsistentWithUser,
   normalizeGuestOrderSyncResult,
   parseStoredGuestOrderAuth,
   redactSensitiveLog,
+  resolveAuthSubRouteWithRedirect,
   resolveSafeAuthRedirect,
   resolveTelegramOidcCallbackTarget,
   sanitizeTelegramOidcRedirectToStore,
   shouldClearSessionOnUnauthorized,
+  shouldClearSharedAuthStorage,
   type GuestOrderSyncPayload,
 } from '../src/utils/guestOrderSync.ts'
 import { guestOrderSyncMessages } from '../src/i18n/guestOrderSync.ts'
@@ -279,8 +286,30 @@ test('stale 401 from old session never clears a newly switched session', () => {
       isAuthPath: false,
       requestToken: 'tok-a',
       currentStorageToken: 'tok-a',
+      currentPiniaToken: 'tok-a',
     }),
     true,
+  )
+  // Pinia already switched or evicted -> do not clear storage
+  assert.equal(
+    shouldClearSessionOnUnauthorized({
+      injectAuth: true,
+      isAuthPath: false,
+      requestToken: 'tok-a',
+      currentStorageToken: 'tok-a',
+      currentPiniaToken: 'tok-b',
+    }),
+    false,
+  )
+  // Unauthenticated request when no session exists -> never trigger clear/redirect
+  assert.equal(
+    shouldClearSessionOnUnauthorized({
+      injectAuth: true,
+      isAuthPath: false,
+      requestToken: '',
+      currentStorageToken: '',
+    }),
+    false,
   )
   // Auth endpoints never clear session on 401
   assert.equal(
@@ -795,4 +824,573 @@ test('redactSensitiveLog handles JSON escaped quotes/backslashes via standard JS
   assert.equal(redactSensitiveLog(truncated), '[REDACTED]')
   const mixed = `HTTP 400 body={"order_password":"My\\"Secret\\\\Tail"}`
   assert.equal(redactSensitiveLog(mixed), '[REDACTED]')
+
+  // Item 4 regressions: truncated quoted password/token, prefixed JSON, api_secret, Authorization Basic & Bearer
+  for (const sample of [
+    '{"password":"TruncatedPasswordSecret!99',
+    '{"token":"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.trunc',
+    "'password': 'SingleQuotedTruncatedSecret",
+    'API Error: {"password":"PrefixedJsonPassword!1","status":400}',
+    '[HTTP 500] payload={"token":"PrefixedJsonToken!2"}',
+    '{"api_secret":"sk_live_TruncatedApiSecret99',
+    'regenerate failed: api_secret=sk_live_PlainApiSecret88',
+    '{"credential":"cred_live_TruncatedCredential77',
+    'API Error: {"credential":"cred_live_PrefixedCredential66","ok":false}',
+    'upstream auth failed: credential=cred_live_PlainText55',
+    'Authorization: Basic dXNlcjpTdXBlclNlY3JldFB3',
+    'header Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secretPayload',
+    '{"headers":{"Authorization":"Basic dXNlcjpTdXBlclNlY3JldFB3"}}',
+  ]) {
+    const out = redactSensitiveLog(sample)
+    assert.equal(out.includes('TruncatedPasswordSecret'), false, `leaked in: ${sample}`)
+    assert.equal(out.includes('eyJhbGciOiJIUzI1Ni'), false, `leaked in: ${sample}`)
+    assert.equal(out.includes('SingleQuotedTruncatedSecret'), false, `leaked in: ${sample}`)
+    assert.equal(out.includes('PrefixedJsonPassword'), false, `leaked in: ${sample}`)
+    assert.equal(out.includes('PrefixedJsonToken'), false, `leaked in: ${sample}`)
+    assert.equal(out.includes('sk_live_'), false, `leaked in: ${sample}`)
+    assert.equal(out.includes('cred_live_'), false, `leaked in: ${sample}`)
+    assert.equal(out.includes('dXNlcjpTdXBlclNlY3JldFB3'), false, `leaked in: ${sample}`)
+    assert.equal(out.includes('[REDACTED]'), true, `expected [REDACTED] for: ${sample}`)
+  }
+
+  const structuredApiSecret = redactSensitiveLog(
+    JSON.stringify({
+      api_secret: 'sk_live_StructuredSecret77',
+      api_key: 'ak_live_Key77',
+      credential: 'cred_live_Struct77',
+      credentials: { secret_id: 'cred_live_Nested77' },
+      api_credential: 'cred_live_ApiCred77',
+      safe: 'ok',
+    }),
+  )
+  assert.equal(structuredApiSecret.includes('sk_live_StructuredSecret77'), false)
+  assert.equal(structuredApiSecret.includes('ak_live_Key77'), false)
+  assert.equal(structuredApiSecret.includes('cred_live_'), false)
+  assert.equal(JSON.parse(structuredApiSecret).api_secret, '[REDACTED]')
+  assert.equal(JSON.parse(structuredApiSecret).credential, '[REDACTED]')
+  assert.equal(JSON.parse(structuredApiSecret).credentials, '[REDACTED]')
+  assert.equal(JSON.parse(structuredApiSecret).api_credential, '[REDACTED]')
+  assert.equal(JSON.parse(structuredApiSecret).safe, 'ok')
+})
+
+test('shouldClearSharedAuthStorage forbids sessionless or mismatched tabs from deleting another tab shared token or profile', () => {
+  const profileA = JSON.stringify({ id: 1, email: 'alice@example.com' })
+  const profileB = JSON.stringify({ id: 2, email: 'bob@example.com' })
+
+  // Empty in-memory session while another tab holds tok-B -> MUST NOT clear shared storage!
+  assert.equal(
+    shouldClearSharedAuthStorage({
+      piniaToken: '',
+      piniaUser: null,
+      storageToken: 'tok-B',
+      storageProfile: profileB,
+    }),
+    false,
+  )
+
+  // Stale in-memory tok-A while another tab holds tok-B -> MUST NOT clear shared storage!
+  assert.equal(
+    shouldClearSharedAuthStorage({
+      piniaToken: 'tok-A',
+      piniaUser: { id: 1, email: 'alice@example.com' },
+      storageToken: 'tok-B',
+      storageProfile: profileB,
+    }),
+    false,
+  )
+
+  // Conflicting user_profile in shared storage -> MUST NOT clear shared storage!
+  assert.equal(
+    shouldClearSharedAuthStorage({
+      piniaToken: 'tok-A',
+      piniaUser: { id: 1, email: 'alice@example.com' },
+      storageToken: 'tok-A',
+      storageProfile: profileB,
+    }),
+    false,
+  )
+
+  // Matching active session -> allowed to clear its own shared storage
+  assert.equal(
+    shouldClearSharedAuthStorage({
+      piniaToken: 'tok-A',
+      piniaUser: { id: 1, email: 'alice@example.com' },
+      storageToken: 'tok-A',
+      storageProfile: profileA,
+    }),
+    true,
+  )
+})
+
+test('unified userApi session guard blocks cross-tab token borrowing across wallet/redeem/withdraw/api-credential while keeping auth & guest paths intact', () => {
+  const userA = { id: 1, email: 'alice@example.com' }
+  const profileB = JSON.stringify({ id: 2, email: 'bob@example.com' })
+
+  // Sensitive endpoints must NEVER borrow tok-B when Page A holds tok-A (or after Page A is evicted to '')
+  for (const sensitivePath of [
+    '/wallet',
+    '/wallet/transactions',
+    '/wallet/recharge',
+    '/gift-cards/redeem',
+    '/affiliate/withdraws',
+    '/api-credential/regenerate',
+    '/me/password',
+  ]) {
+    const mismatchPre = evaluateUserApiPreRequest({
+      injectAuth: true,
+      path: sensitivePath,
+      piniaToken: 'tok-A',
+      piniaUser: userA,
+      storageToken: 'tok-B',
+      storageProfile: profileB,
+      hasPiniaGuard: true,
+    })
+    assert.deepEqual(mismatchPre, { allow: false, requestToken: '', evictInMemory: true })
+
+    const evictedPre = evaluateUserApiPreRequest({
+      injectAuth: true,
+      path: sensitivePath,
+      piniaToken: '',
+      piniaUser: null,
+      storageToken: 'tok-B',
+      storageProfile: profileB,
+      hasPiniaGuard: true,
+    })
+    assert.deepEqual(evictedPre, { allow: false, requestToken: '', evictInMemory: false })
+
+    // In-flight tok-A response arriving after session switched to tok-B must be rejected and never clear tok-B
+    const post200 = evaluateUserApiPostResponse({
+      injectAuth: true,
+      path: sensitivePath,
+      requestToken: 'tok-A',
+      isUnauthorized: false,
+      piniaToken: 'tok-B',
+      piniaUser: { id: 2, email: 'bob@example.com' },
+      storageToken: 'tok-B',
+      storageProfile: profileB,
+      hasPiniaGuard: true,
+    })
+    assert.deepEqual(post200, { accept: false, clearUnauthorizedSession: false, evictInMemory: false })
+
+    const post401 = evaluateUserApiPostResponse({
+      injectAuth: true,
+      path: sensitivePath,
+      requestToken: 'tok-A',
+      isUnauthorized: true,
+      piniaToken: 'tok-B',
+      piniaUser: { id: 2, email: 'bob@example.com' },
+      storageToken: 'tok-B',
+      storageProfile: profileB,
+      hasPiniaGuard: true,
+    })
+    assert.deepEqual(post401, { accept: false, clearUnauthorizedSession: false, evictInMemory: false })
+  }
+
+  // Auth & guest payment/order paths remain unaffected by token mismatch
+  for (const openPath of ['/auth/login', '/auth/send-verify-code', '/auth/forgot-password', '/guest/orders', '/guest/payments']) {
+    assert.equal(isPublicOrAuthUserApiPath(openPath), true)
+    const openPre = evaluateUserApiPreRequest({
+      injectAuth: true,
+      path: openPath,
+      piniaToken: 'tok-A',
+      piniaUser: userA,
+      storageToken: 'tok-B',
+      storageProfile: profileB,
+      hasPiniaGuard: true,
+    })
+    assert.deepEqual(openPre, { allow: true, requestToken: '', evictInMemory: false })
+  }
+})
+
+test('logged-in forgot-password restricts target email to current account and login->forgot->login preserves safe /me/invoices redirect', () => {
+  const snapLoggedA = captureForgotSessionSnapshot({
+    piniaToken: 'tok-A',
+    piniaUser: { id: 1, email: 'alice@example.com' },
+    storageToken: 'tok-A',
+    storageProfile: JSON.stringify({ id: 1, email: 'alice@example.com' }),
+  })
+  assert.equal(isForgotEmailAllowedForSession(snapLoggedA, '  ALICE@example.com '), true)
+  assert.equal(isForgotEmailAllowedForSession(snapLoggedA, 'bob@example.com'), false)
+
+  const snapPlaceholder = captureForgotSessionSnapshot({
+    piniaToken: 'tok-TG',
+    piniaUser: { id: 9, email: 'telegram_9@login.local' },
+    storageToken: 'tok-TG',
+    storageProfile: JSON.stringify({ id: 9, email: 'telegram_9@login.local' }),
+  })
+  assert.equal(isForgotEmailAllowedForSession(snapPlaceholder, 'telegram_9@login.local'), false)
+  assert.equal(isForgotEmailAllowedForSession(snapPlaceholder, 'bob@example.com'), false)
+
+  const snapAnon = captureForgotSessionSnapshot({
+    piniaToken: '',
+    piniaUser: null,
+    storageToken: null,
+    storageProfile: null,
+  })
+  assert.equal(isForgotEmailAllowedForSession(snapAnon, 'bob@example.com'), true)
+
+  // Item 7: Login -> Forgot -> Post-reset Login redirect chain
+  assert.deepEqual(resolveAuthSubRouteWithRedirect('/auth/forgot', '/me/invoices'), {
+    path: '/auth/forgot',
+    query: { redirect: '/me/invoices' },
+  })
+  assert.deepEqual(
+    resolveAuthSubRouteWithRedirect('/auth/login', '/me/invoices', { reason: 'password_changed' }),
+    {
+      path: '/auth/login',
+      query: { reason: 'password_changed', redirect: '/me/invoices' },
+    },
+  )
+  assert.equal(resolveAuthSubRouteWithRedirect('/auth/forgot', '/auth/login?redirect=/me'), '/auth/forgot')
+  assert.equal(resolveAuthSubRouteWithRedirect('/auth/forgot', 'https://evil.example/phish'), '/auth/forgot')
+  assert.deepEqual(
+    resolveAuthSubRouteWithRedirect('/auth/login', '//evil.example', { reason: 'password_changed' }),
+    {
+      path: '/auth/login',
+      query: { reason: 'password_changed' },
+    },
+  )
+})
+
+test('anonymous forgot-password snapshot allows recovery when another tab holds session B while blocking mid-submit mutations', () => {
+  const userA = { id: 1, email: 'alice@example.com' }
+  const userB = { id: 2, email: 'bob@example.com' }
+  const userC = { id: 3, email: 'carol@example.com' }
+  const profileA = JSON.stringify(userA)
+  const profileB = JSON.stringify(userB)
+  const profileC = JSON.stringify(userC)
+
+  // Orphan user_profile with NO user_token remains inconsistent at start
+  const snapOrphan = captureForgotSessionSnapshot({
+    piniaToken: '',
+    piniaUser: null,
+    storageToken: null,
+    storageProfile: profileA,
+  })
+  assert.equal(snapOrphan.wasAuthenticated, false)
+  assert.equal(snapOrphan.consistentAtStart, false)
+  assert.equal(isForgotEmailAllowedForSession(snapOrphan, 'alice@example.com'), false)
+
+  // This tab is anonymous in memory while another tab is logged in as B -> consistent baseline for anonymous recovery of A
+  const snapAnonWhileTab2IsB = captureForgotSessionSnapshot({
+    piniaToken: '',
+    piniaUser: null,
+    storageToken: 'tok-B',
+    storageProfile: profileB,
+  })
+  assert.equal(snapAnonWhileTab2IsB.wasAuthenticated, false)
+  assert.equal(snapAnonWhileTab2IsB.consistentAtStart, true)
+  assert.equal(isForgotEmailAllowedForSession(snapAnonWhileTab2IsB, 'alice@example.com'), true)
+
+  // Stable across submission (Tab 2 still logged in as B, this tab still anonymous) -> allowed
+  assert.equal(
+    canApplyForgotSessionEffect(
+      snapAnonWhileTab2IsB,
+      { piniaToken: '', piniaUser: null, storageToken: 'tok-B', storageProfile: profileB },
+      false,
+    ),
+    true,
+  )
+
+  // Any mutation during submission is rejected:
+  // 1) Tab 2 logged out B
+  assert.equal(
+    canApplyForgotSessionEffect(
+      snapAnonWhileTab2IsB,
+      { piniaToken: '', piniaUser: null, storageToken: null, storageProfile: null },
+      false,
+    ),
+    false,
+  )
+  // 2) Tab 2 switched B -> C
+  assert.equal(
+    canApplyForgotSessionEffect(
+      snapAnonWhileTab2IsB,
+      { piniaToken: '', piniaUser: null, storageToken: 'tok-C', storageProfile: profileC },
+      false,
+    ),
+    false,
+  )
+  // 3) Tab 2 rotated B's token
+  assert.equal(
+    canApplyForgotSessionEffect(
+      snapAnonWhileTab2IsB,
+      { piniaToken: '', piniaUser: null, storageToken: 'tok-B-2fa-renewed', storageProfile: profileB },
+      false,
+    ),
+    false,
+  )
+  // 4) Tab 2 rebound B's email under same token
+  assert.equal(
+    canApplyForgotSessionEffect(
+      snapAnonWhileTab2IsB,
+      {
+        piniaToken: '',
+        piniaUser: null,
+        storageToken: 'tok-B',
+        storageProfile: JSON.stringify({ id: 2, email: 'bob-new@example.com' }),
+      },
+      false,
+    ),
+    false,
+  )
+  // 5) This tab logged in as A during submission
+  assert.equal(
+    canApplyForgotSessionEffect(
+      snapAnonWhileTab2IsB,
+      { piniaToken: 'tok-A', piniaUser: userA, storageToken: 'tok-A', storageProfile: profileA },
+      false,
+    ),
+    false,
+  )
+  // 6) Component unmounted
+  assert.equal(
+    canApplyForgotSessionEffect(
+      snapAnonWhileTab2IsB,
+      { piniaToken: '', piniaUser: null, storageToken: 'tok-B', storageProfile: profileB },
+      true,
+    ),
+    false,
+  )
+})
+
+test('forgot-password controller clears inputs/countdown/captcha, cancels debounced callbacks, protects in-flight requests on cross-tab logout/clear/switch, and allows anonymous recovery while Tab 2 holds B', async () => {
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+  const tokenRef = ref('tok-A')
+  const userRef = ref<any>({ id: 1, email: 'alice@example.com' })
+  const accountSessionKeyRef = ref('acct:1')
+  let storageToken: string | null = 'tok-A'
+  let storageProfile: string | null = JSON.stringify({ id: 1, email: 'alice@example.com' })
+
+  let clearedWidgetCount = 0
+  const sendVerifyCalls: Array<{ email: string; purpose: string; captcha_payload?: any }> = []
+  const forgotCalls: Array<{ email: string; code: string; new_password: string }> = []
+  const clearedTokens: string[] = []
+  const navigations: any[] = []
+
+  let pendingForgotGate: ReturnType<typeof deferred<void>> | null = null
+
+  const ensureConsistency = () => {
+    const cleanPinia = tokenRef.value.trim()
+    const cleanStorage = (storageToken || '').trim()
+    if (!cleanPinia) {
+      if (!cleanStorage && storageProfile !== null) {
+        storageProfile = null
+      }
+      return
+    }
+    if (!cleanStorage || cleanStorage !== cleanPinia || !isStoredProfileConsistentWithUser(userRef.value, storageProfile)) {
+      userRef.value = null
+      tokenRef.value = ''
+      accountSessionKeyRef.value = 'anon'
+      if (!cleanStorage && storageProfile !== null) {
+        storageProfile = null
+      }
+    }
+  }
+
+  const controller = createForgotPasswordController({
+    tokenRef,
+    userRef,
+    accountSessionKeyRef,
+    readStorageToken: () => storageToken,
+    readStoredProfile: () => storageProfile,
+    ensureStorageSessionConsistency: ensureConsistency,
+    resolveCurrentBoundEmail: async () => (userRef.value?.email ? String(userRef.value.email).toLowerCase() : ''),
+    clearSessionAuth: (expectedToken) => {
+      if (tokenRef.value === expectedToken && storageToken === expectedToken) {
+        clearedTokens.push(expectedToken)
+        storageToken = null
+        storageProfile = null
+        userRef.value = null
+        tokenRef.value = ''
+        accountSessionKeyRef.value = 'anon'
+        return true
+      }
+      return false
+    },
+    sendVerifyCode: async (payload) => {
+      sendVerifyCalls.push(payload)
+      return true
+    },
+    forgotPassword: async (payload) => {
+      forgotCalls.push(payload)
+      if (pendingForgotGate) {
+        await pendingForgotGate.promise
+      }
+      return true
+    },
+    navigateToLogin: (target) => {
+      navigations.push(target)
+    },
+    getRedirectQuery: () => '/me/invoices',
+    getCaptchaMode: () => ({ enabled: true, provider: 'image' }),
+    onClearCaptchaWidgets: () => {
+      clearedWidgetCount += 1
+    },
+    messages: {
+      emailRequired: () => '请输入邮箱',
+      captchaRequired: () => '请完成图形验证',
+      currentAccountEmailOnly: () => '仅可重置当前账号绑定的邮箱',
+      sendCodeFailed: () => '发送失败',
+      resetFailed: () => '重置失败',
+    },
+    debounceMs: 40,
+    countdownSeconds: 60,
+    countdownIntervalMs: 5000,
+  })
+
+  try {
+    // --- 1a. Logged-in User A enters /auth/forgot, fills captcha/code/password, starts countdown, queues debounced submit, then Tab 2 logs out ---
+    await controller.prefillAuthenticatedEmail()
+    assert.equal(controller.email.value, 'alice@example.com')
+
+    controller.captchaPayload.value = { captcha_id: 'cap-1', captcha_code: 'ABCD' }
+    controller.turnstileToken.value = 'ts-tok-1'
+    await controller.performSendCode()
+    assert.equal(sendVerifyCalls.length, 1)
+    assert.equal(controller.countdown.value, 60)
+
+    controller.code.value = '123456'
+    controller.newPassword.value = 'AliceDraftSecret1!'
+    controller.error.value = '临时提示'
+
+    // Unrelated cross-tab storage event (e.g. locale) must NOT clear form or countdown
+    assert.equal(controller.handleCrossTabStorage('locale'), false)
+    assert.equal(controller.email.value, 'alice@example.com')
+    assert.equal(controller.code.value, '123456')
+    assert.equal(controller.countdown.value, 60)
+
+    // Trigger debounced reset & sendCode right BEFORE Tab 2 logs out (must be cancelled, never auto-submitted!)
+    const queuedReset1 = controller.handleReset()
+    const resetKeyBeforeLogout = controller.formResetKey.value
+
+    storageToken = null
+    storageProfile = null
+    assert.equal(controller.handleCrossTabStorage('user_token'), true)
+    await queuedReset1
+
+    assert.equal(controller.email.value, '')
+    assert.equal(controller.code.value, '')
+    assert.equal(controller.newPassword.value, '')
+    assert.equal(controller.countdown.value, 0)
+    assert.equal(controller.sending.value, false)
+    assert.equal(controller.submitting.value, false)
+    assert.equal(controller.error.value, '')
+    assert.deepEqual(controller.captchaPayload.value, {})
+    assert.equal(controller.turnstileToken.value, '')
+    assert.ok(clearedWidgetCount >= 1)
+    assert.ok(controller.formResetKey.value > resetKeyBeforeLogout)
+
+    await sleep(60)
+    assert.equal(forgotCalls.length, 0, 'cancelled debounced reset must never auto-submit after cross-tab logout')
+
+    // --- 1b. Logged-in A again -> Tab 2 calls localStorage.clear() (key === null) ---
+    storageToken = 'tok-A'
+    storageProfile = JSON.stringify({ id: 1, email: 'alice@example.com' })
+    userRef.value = { id: 1, email: 'alice@example.com' }
+    tokenRef.value = 'tok-A'
+    accountSessionKeyRef.value = 'acct:1'
+
+    await controller.prefillAuthenticatedEmail()
+    assert.equal(controller.email.value, 'alice@example.com')
+    controller.captchaPayload.value = { captcha_id: 'cap-2', captcha_code: 'WXYZ' }
+    await controller.performSendCode()
+    assert.equal(controller.countdown.value, 60)
+    controller.code.value = '654321'
+    controller.newPassword.value = 'AliceDraftSecret2!'
+    const queuedReset2 = controller.handleReset()
+
+    storageToken = null
+    storageProfile = null
+    assert.equal(controller.handleCrossTabStorage(null), true)
+    await queuedReset2
+
+    assert.equal(controller.email.value, '')
+    assert.equal(controller.code.value, '')
+    assert.equal(controller.newPassword.value, '')
+    assert.equal(controller.countdown.value, 0)
+    assert.deepEqual(controller.captchaPayload.value, {})
+    await sleep(60)
+    assert.equal(forgotCalls.length, 0, 'cancelled debounced reset must never auto-submit after storage clear')
+
+    // --- 1c. Logged-in A has an IN-FLIGHT reset when Tab 2 switches to User B ('tok-B', 'bob@example.com') ---
+    storageToken = 'tok-A'
+    storageProfile = JSON.stringify({ id: 1, email: 'alice@example.com' })
+    userRef.value = { id: 1, email: 'alice@example.com' }
+    tokenRef.value = 'tok-A'
+    accountSessionKeyRef.value = 'acct:1'
+
+    await controller.prefillAuthenticatedEmail()
+    controller.captchaPayload.value = { captcha_id: 'cap-3', captcha_code: '9999' }
+    await controller.performSendCode()
+    controller.code.value = '777888'
+    controller.newPassword.value = 'AliceInFlightSecret!'
+
+    pendingForgotGate = deferred<void>()
+    const inFlightResetA = controller.performReset()
+    await Promise.resolve()
+    await Promise.resolve()
+    assert.equal(controller.submitting.value, true)
+    assert.equal(forgotCalls.length, 1)
+
+    // Tab 2 switches to User B while A's forgotPassword request is still in-flight!
+    storageToken = 'tok-B'
+    storageProfile = JSON.stringify({ id: 2, email: 'bob@example.com', nickname: 'Bob-Current' })
+    assert.equal(controller.handleCrossTabStorage('user_token'), true)
+
+    assert.equal(tokenRef.value, '', 'Tab 1 in-memory session evicted')
+    assert.equal(controller.email.value, '', 'email immediately cleared and never prefilled with Bob')
+    assert.equal(controller.code.value, '')
+    assert.equal(controller.newPassword.value, '')
+    assert.equal(controller.countdown.value, 0)
+    assert.equal(controller.submitting.value, false)
+    assert.deepEqual(controller.captchaPayload.value, {})
+
+    // Release A's stale in-flight request -> must NOT clear tok-B and must NOT navigate!
+    pendingForgotGate.resolve()
+    await inFlightResetA
+    pendingForgotGate = null
+    assert.equal(storageToken, 'tok-B')
+    assert.ok(storageProfile?.includes('bob@example.com'))
+    assert.deepEqual(clearedTokens, [])
+    assert.deepEqual(navigations, [])
+
+    // --- 2. Tab 2 holds B ('tok-B'), Tab 1 has NO in-memory login -> User A explicitly performs anonymous recovery for A ---
+    const sendCountBeforeAnonA = sendVerifyCalls.length
+    const forgotCountBeforeAnonA = forgotCalls.length
+
+    await controller.prefillAuthenticatedEmail()
+    assert.equal(controller.email.value, '', 'anonymous tab must not prefill Tab 2 account email')
+
+    controller.email.value = 'alice@example.com'
+    controller.captchaPayload.value = { captcha_id: 'cap-anon-a', captcha_code: '4321' }
+    await controller.handleSendCode()
+    assert.equal(sendVerifyCalls.length - sendCountBeforeAnonA, 1, 'sendVerifyCode must fire exactly once')
+    assert.equal(sendVerifyCalls.at(-1)?.email, 'alice@example.com')
+    assert.equal(controller.countdown.value, 60)
+
+    controller.code.value = '246810'
+    controller.newPassword.value = 'AliceRecoveredPw!2026'
+    await controller.handleReset()
+
+    assert.equal(forgotCalls.length - forgotCountBeforeAnonA, 1, 'forgotPassword must fire exactly once')
+    assert.deepEqual(forgotCalls.at(-1), {
+      email: 'alice@example.com',
+      code: '246810',
+      new_password: 'AliceRecoveredPw!2026',
+    })
+    assert.equal(storageToken, 'tok-B', 'Tab 2 token B must remain untouched')
+    assert.ok(storageProfile?.includes('bob@example.com'), 'Tab 2 profile B must remain untouched')
+    assert.deepEqual(clearedTokens, [], 'must never clear shared storage during anonymous recovery')
+    assert.deepEqual(navigations, [
+      {
+        path: '/auth/login',
+        query: { reason: 'password_changed', redirect: '/me/invoices' },
+      },
+    ])
+  } finally {
+    controller.dispose()
+  }
 })

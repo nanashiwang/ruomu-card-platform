@@ -1,18 +1,17 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserAuthStore } from '../stores/userAuth'
+import { useUserProfileStore } from '../stores/userProfile'
 import { useI18n } from 'vue-i18n'
-import { debounceAsync } from '../utils/debounce'
 import { useAppStore } from '../stores/app'
-import type { CaptchaPayload } from '../api'
 import ImageCaptcha from '../components/captcha/ImageCaptcha.vue'
 import TurnstileCaptcha from '../components/captcha/TurnstileCaptcha.vue'
 import {
-  canApplyForgotSessionEffect,
-  captureForgotSessionSnapshot,
+  createForgotPasswordController,
   normalizeAccountEmail,
+  resolveAuthSubRouteWithRedirect,
   resolveSafeAuthRedirect,
-  type ForgotSessionState,
 } from '../utils/guestOrderSync'
 
 const readStorageItemSafely = (key: string): string | null => {
@@ -25,24 +24,27 @@ const readStorageItemSafely = (key: string): string | null => {
 
 /**
  * 找回密码页共享逻辑（classic + vault 双模板共用）。
- * 支持未登录与已登录（老账号可选通过邮件验证码重新核验邮箱）访问，不强制退登或改密。
+ * 支持未登录（含另一标签持有其他账号登录态时的本页匿名找回）与已登录（严格限定为本账号绑定邮箱）访问；
+ * 跨标签退出、清空存储或切换账号时立即清空输入、倒计时与验证状态并取消待执行防抖回调。
  */
 export function useForgot() {
   const route = useRoute()
   const router = useRouter()
   const userAuthStore = useUserAuthStore()
+  const userProfileStore = useUserProfileStore()
   const appStore = useAppStore()
   const { t } = useI18n()
-  let disposed = false
-  let sendCodeSeq = 0
-  let resetSeq = 0
+  const { token, user, accountSessionKey } = storeToRefs(userAuthStore)
+  let unmounted = false
 
-  const readCurrentSessionState = (): ForgotSessionState => ({
-    piniaToken: userAuthStore.token,
-    piniaUser: userAuthStore.user,
-    storageToken: readStorageItemSafely('user_token'),
-    storageProfile: readStorageItemSafely('user_profile'),
-  })
+  const resolveCurrentBoundEmail = async (): Promise<string> => {
+    userAuthStore.ensureStorageSessionConsistency({ redirectToLogin: false })
+    if (!userAuthStore.isAuthenticated) return ''
+    const cached = normalizeAccountEmail(userAuthStore.user?.email || userProfileStore.profile?.email)
+    if (cached) return cached
+    await userProfileStore.loadProfile()
+    return normalizeAccountEmail(userAuthStore.user?.email || userProfileStore.profile?.email)
+  }
 
   const brandSiteName = computed(() => {
     const siteName = String(appStore.config?.brand?.site_name || '').trim()
@@ -52,177 +54,95 @@ export function useForgot() {
   const emailVerificationEnabled = computed(() => appStore.config?.email_verification_enabled !== false)
 
   const backRoute = computed(() =>
-    userAuthStore.isAuthenticated ? resolveSafeAuthRedirect(route.query.redirect, '/me/orders') : '/auth/login',
+    userAuthStore.isAuthenticated
+      ? resolveSafeAuthRedirect(route.query.redirect, '/me/orders')
+      : resolveAuthSubRouteWithRedirect('/auth/login', route.query.redirect),
   )
   const backLabel = computed(() =>
     userAuthStore.isAuthenticated ? t('guestOrderSync.backToAccount') : t('auth.forgot.backLogin'),
   )
 
-  const email = ref('')
-  const code = ref('')
-  const newPassword = ref('')
-  const error = ref('')
-  const sending = ref(false)
-  const countdown = ref(0)
-  const captchaPayload = ref<CaptchaPayload>({})
-  const turnstileToken = ref('')
   const imageCaptchaRef = ref<InstanceType<typeof ImageCaptcha> | null>(null)
   const turnstileRef = ref<InstanceType<typeof TurnstileCaptcha> | null>(null)
-  let timer: number | undefined
 
   const captchaConfig = computed(() => appStore.config?.captcha || null)
   const captchaProvider = computed(() => String(captchaConfig.value?.provider || 'none'))
-  const sendCodeCaptchaEnabled = computed(() => !!captchaConfig.value?.scenes?.reset_send_code && captchaProvider.value !== 'none')
+  const sendCodeCaptchaEnabled = computed(
+    () => !!captchaConfig.value?.scenes?.reset_send_code && captchaProvider.value !== 'none',
+  )
   const turnstileSiteKey = computed(() => String(captchaConfig.value?.turnstile?.site_key || ''))
 
-  const startCountdown = () => {
-    if (timer) {
-      clearInterval(timer)
-      timer = undefined
-    }
-    countdown.value = 60
-    timer = window.setInterval(() => {
-      countdown.value -= 1
-      if (countdown.value <= 0 && timer) {
-        clearInterval(timer)
-        timer = undefined
+  const controller = createForgotPasswordController({
+    tokenRef: token,
+    userRef: user,
+    accountSessionKeyRef: accountSessionKey,
+    readStorageToken: () => readStorageItemSafely('user_token'),
+    readStoredProfile: () => readStorageItemSafely('user_profile'),
+    ensureStorageSessionConsistency: () => {
+      userAuthStore.ensureStorageSessionConsistency({ redirectToLogin: false })
+    },
+    resolveCurrentBoundEmail,
+    clearSessionAuth: (expectedToken) => userAuthStore.clearSessionAuth(expectedToken),
+    sendVerifyCode: (payload) => userAuthStore.sendVerifyCode(payload),
+    forgotPassword: (payload) => userAuthStore.forgotPassword(payload),
+    navigateToLogin: (target) => router.push(target),
+    getRedirectQuery: () => route.query.redirect,
+    getCaptchaMode: () => ({
+      enabled: sendCodeCaptchaEnabled.value,
+      provider: captchaProvider.value,
+    }),
+    onClearCaptchaWidgets: () => {
+      imageCaptchaRef.value?.clear()
+      turnstileRef.value?.reset()
+    },
+    onSendCodeCaptchaFailed: (provider) => {
+      if (provider === 'image') {
+        imageCaptchaRef.value?.refresh()
       }
-    }, 1000)
-  }
-
-  const getCaptchaPayload = (): CaptchaPayload | undefined => {
-    if (!sendCodeCaptchaEnabled.value) return undefined
-    if (captchaProvider.value === 'image') {
-      return {
-        captcha_id: captchaPayload.value.captcha_id || '',
-        captcha_code: captchaPayload.value.captcha_code || '',
+      if (provider === 'turnstile') {
+        turnstileRef.value?.reset()
       }
-    }
-    if (captchaProvider.value === 'turnstile') {
-      return {
-        turnstile_token: turnstileToken.value,
-      }
-    }
-    return undefined
-  }
+    },
+    messages: {
+      emailRequired: () => t('auth.forgot.errors.emailRequired'),
+      captchaRequired: () => t('auth.common.captchaRequired'),
+      currentAccountEmailOnly: () => t('auth.forgot.errors.currentAccountEmailOnly'),
+      sendCodeFailed: () => t('auth.forgot.errors.sendCodeFailed'),
+      resetFailed: () => t('auth.forgot.errors.resetFailed'),
+    },
+  })
 
   const handleCaptchaConfigStale = async () => {
     await appStore.loadConfig(true)
-    captchaPayload.value = {}
-    turnstileToken.value = ''
+    if (unmounted) return
+    controller.captchaPayload.value = {}
+    controller.turnstileToken.value = ''
   }
 
-  const performSendCode = async () => {
-    error.value = ''
-    if (!email.value) {
-      error.value = t('auth.forgot.errors.emailRequired')
+  const handleWindowStorage = (event: StorageEvent) => {
+    if (typeof window !== 'undefined' && event.storageArea && event.storageArea !== window.localStorage) {
       return
     }
-    if (countdown.value > 0) return
-
-    if (sendCodeCaptchaEnabled.value && captchaProvider.value === 'image') {
-      if (!captchaPayload.value.captcha_id || !captchaPayload.value.captcha_code) {
-        error.value = t('auth.common.captchaRequired')
-        return
-      }
-    }
-    if (sendCodeCaptchaEnabled.value && captchaProvider.value === 'turnstile') {
-      if (!turnstileToken.value) {
-        error.value = t('auth.common.captchaRequired')
-        return
-      }
-    }
-
-    const seq = ++sendCodeSeq
-    const sessionSnapshot = captureForgotSessionSnapshot(readCurrentSessionState())
-    sending.value = true
-    try {
-      await userAuthStore.sendVerifyCode({
-        email: email.value,
-        purpose: 'reset',
-        captcha_payload: getCaptchaPayload(),
-      })
-      if (seq !== sendCodeSeq || !canApplyForgotSessionEffect(sessionSnapshot, readCurrentSessionState(), disposed)) {
-        return
-      }
-      startCountdown()
-    } catch (err: any) {
-      if (seq !== sendCodeSeq || !canApplyForgotSessionEffect(sessionSnapshot, readCurrentSessionState(), disposed)) {
-        return
-      }
-      error.value = err.message || t('auth.forgot.errors.sendCodeFailed')
-      if (captchaProvider.value === 'image') {
-        imageCaptchaRef.value?.refresh()
-      }
-      if (captchaProvider.value === 'turnstile') {
-        turnstileRef.value?.reset()
-        turnstileToken.value = ''
-      }
-    } finally {
-      if (!disposed && seq === sendCodeSeq) {
-        sending.value = false
-      }
-    }
+    controller.handleCrossTabStorage(event.key)
   }
 
-  const performReset = async () => {
-    error.value = ''
-    if (!email.value || !code.value || !newPassword.value) return
-    const seq = ++resetSeq
-    const sessionSnapshot = captureForgotSessionSnapshot(readCurrentSessionState())
-    const redirectAfterReLogin = sessionSnapshot.wasAuthenticated
-      ? resolveSafeAuthRedirect(route.query.redirect, '')
-      : ''
-    try {
-      await userAuthStore.forgotPassword({
-        email: email.value,
-        code: code.value,
-        new_password: newPassword.value,
-      })
-      if (seq !== resetSeq || !canApplyForgotSessionEffect(sessionSnapshot, readCurrentSessionState(), disposed)) {
-        return
-      }
-      if (sessionSnapshot.wasAuthenticated) {
-        userAuthStore.clearAuth()
-      }
-      const loginQuery: Record<string, string> = { reason: 'password_changed' }
-      if (redirectAfterReLogin) {
-        loginQuery.redirect = redirectAfterReLogin
-      }
-      if (!disposed) {
-        await router.push({ path: '/auth/login', query: loginQuery })
-      }
-    } catch (err: any) {
-      if (seq !== resetSeq || !canApplyForgotSessionEffect(sessionSnapshot, readCurrentSessionState(), disposed)) {
-        return
-      }
-      error.value = err.message || t('auth.forgot.errors.resetFailed')
-    }
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('storage', handleWindowStorage)
   }
-
-  const handleSendCode = debounceAsync(performSendCode, 200)
-  const handleReset = debounceAsync(performReset, 200)
 
   onMounted(async () => {
-    if (!email.value && userAuthStore.isAuthenticated) {
-      const currentEmail = normalizeAccountEmail(userAuthStore.user?.email)
-      if (currentEmail && !currentEmail.endsWith('.local')) {
-        email.value = currentEmail
-      }
+    await controller.prefillAuthenticatedEmail()
+    if (!unmounted) {
+      await appStore.loadConfig(true)
     }
-    await appStore.loadConfig(true)
   })
 
   onUnmounted(() => {
-    disposed = true
-    sendCodeSeq += 1
-    resetSeq += 1
-    if (timer) {
-      clearInterval(timer)
-      timer = undefined
+    unmounted = true
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('storage', handleWindowStorage)
     }
-    handleSendCode.cancel()
-    handleReset.cancel()
+    controller.dispose()
   })
 
   return {
@@ -231,21 +151,23 @@ export function useForgot() {
     emailVerificationEnabled,
     backRoute,
     backLabel,
-    email,
-    code,
-    newPassword,
-    error,
-    sending,
-    countdown,
-    captchaPayload,
-    turnstileToken,
+    email: controller.email,
+    code: controller.code,
+    newPassword: controller.newPassword,
+    error: controller.error,
+    sending: controller.sending,
+    submitting: controller.submitting,
+    countdown: controller.countdown,
+    captchaPayload: controller.captchaPayload,
+    turnstileToken: controller.turnstileToken,
+    formResetKey: controller.formResetKey,
     imageCaptchaRef,
     turnstileRef,
     captchaProvider,
     sendCodeCaptchaEnabled,
     turnstileSiteKey,
     handleCaptchaConfigStale,
-    handleSendCode,
-    handleReset,
+    handleSendCode: controller.handleSendCode,
+    handleReset: controller.handleReset,
   }
 }

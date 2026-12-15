@@ -6,6 +6,7 @@ import App from './App.vue'
 import router, { warmupCommonRoutes } from './router'
 import i18n from './i18n'
 import { useTelegramMiniAppStore } from './stores/telegramMiniApp'
+import { useUserAuthStore } from './stores/userAuth'
 import { initTemplateOverride } from './templates/registry'
 
 // 预览用：?template=vault 持久化激活模板（站长正式切换走站点配置）
@@ -27,6 +28,9 @@ app.use(pinia)
 app.use(head)
 app.use(router)
 app.use(i18n)
+
+// 启动即激活统一认证会话守卫、跨标签 storage 监听与旧 user_profile 白名单缓存清理
+useUserAuthStore(pinia)
 
 useTelegramMiniAppStore(pinia).init().then(() => {
   app.mount('#app')

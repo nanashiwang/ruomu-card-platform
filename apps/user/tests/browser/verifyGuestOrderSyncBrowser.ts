@@ -114,17 +114,31 @@ const extractBearer = (req: http.IncomingMessage): string => {
 async function startSyntheticServer() {
   let activeTemplate: 'classic' | 'vault' = 'classic'
   let emailVerificationEnabled = true
+  let resetSendCodeImageCaptchaEnabled = false
+  let captchaSeq = 0
   let failNextMeCount = 0
   let failNextSyncCount = 0
   let holdMemberLevelsGate: DeferredGate | null = null
   let holdForgotPasswordGate: DeferredGate | null = null
+  let holdEnable2faGate: DeferredGate | null = null
+  let holdChangePasswordGate: DeferredGate | null = null
   const slowProfileGates = new Map<string, DeferredGate>()
   const slowOrdersGates = new Map<string, DeferredGate>()
   const slowDetailGates = new Map<string, DeferredGate>()
   const force401ForTokens = new Set<string>()
   const totpEnabledAccountIds = new Set<number>()
+  const totpChallengeEmails = new Set<string>()
   const recordedSyncCalls: Array<{ token: string; body: any }> = []
   const recordedRechargeCalls: Array<{ pathname: string; token: string }> = []
+  const recordedProtectedApiCalls: Array<{ method: string; pathname: string; token: string }> = []
+  const recordedSendVerifyCodeCalls: Array<{
+    email: string
+    purpose: string
+    token: string
+    hasCaptchaCode: boolean
+  }> = []
+  const recordedForgotCalls: Array<{ email: string; token: string }> = []
+  const recordedGuestCheckoutCalls: Array<{ pathname: string; token: string }> = []
   const recordedGuestGetQueries: Array<{ pathname: string; hasEmail: boolean; hasPassword: boolean }> = []
   const invoicesByOrderNo = new Map<string, any>()
 
@@ -138,17 +152,26 @@ async function startSyntheticServer() {
   }) => {
     activeTemplate = opts.template
     emailVerificationEnabled = opts.emailVerificationEnabled ?? true
+    resetSendCodeImageCaptchaEnabled = false
+    captchaSeq = 0
     failNextMeCount = 0
     failNextSyncCount = 0
     holdMemberLevelsGate = null
     holdForgotPasswordGate = null
+    holdEnable2faGate = null
+    holdChangePasswordGate = null
     slowProfileGates.clear()
     slowOrdersGates.clear()
     slowDetailGates.clear()
     force401ForTokens.clear()
     totpEnabledAccountIds.clear()
+    totpChallengeEmails.clear()
     recordedSyncCalls.length = 0
     recordedRechargeCalls.length = 0
+    recordedProtectedApiCalls.length = 0
+    recordedSendVerifyCodeCalls.length = 0
+    recordedForgotCalls.length = 0
+    recordedGuestCheckoutCalls.length = 0
     recordedGuestGetQueries.length = 0
     invoicesByOrderNo.clear()
     backend = createSyntheticOrderBackend({
@@ -180,16 +203,49 @@ async function startSyntheticServer() {
           data: {
             storefront_template: activeTemplate,
             template_mode: 'card',
+            currency: 'CNY',
             registration_enabled: true,
             email_verification_enabled: emailVerificationEnabled,
             brand: { site_name: '若木云卡', site_icon: '' },
-            captcha: { provider: 'none', scenes: {} },
+            captcha: resetSendCodeImageCaptchaEnabled
+              ? { provider: 'image', scenes: { reset_send_code: true } }
+              : { provider: 'none', scenes: {} },
+            affiliate: { enabled: true, withdraw_channels: [] },
+            payment_channels: [
+              {
+                id: 1,
+                name: 'Alipay',
+                provider_type: 'alipay',
+                channel_type: 'alipay',
+                fee_rate: '0',
+                fixed_fee: '0',
+                min_amount: '1.00',
+                max_amount: '10000.00',
+              },
+            ],
             telegram_auth: {
               enabled: true,
               mode: 'oidc',
               bot_username: 'ruomu_test_bot',
             },
             tenant: { mode: 'platform' },
+          },
+        })
+      }
+
+      if (method === 'GET' && pathname === '/api/v1/public/products/demo-card') {
+        return sendJson(res, 200, {
+          status_code: 0,
+          msg: 'ok',
+          data: {
+            id: 99,
+            slug: 'demo-card',
+            title: { 'zh-CN': '测试云卡', 'zh-TW': '測試雲卡', 'en-US': 'Demo Cloud Card' },
+            price_amount: '88.00',
+            is_active: true,
+            purchase_type: 'all',
+            fulfillment_type: 'auto',
+            skus: [{ id: 991, sku_code: 'DEFAULT', price_amount: '88.00', is_active: true, stock_status: 'in_stock' }],
           },
         })
       }
@@ -236,31 +292,101 @@ async function startSyntheticServer() {
               is_default: true,
               sort_order: 1,
             },
+            {
+              id: 2,
+              name: { 'zh-CN': '黄金会员', 'zh-TW': '黃金會員', 'en-US': 'Gold' },
+              slug: 'gold',
+              icon: '',
+              discount_rate: 95,
+              recharge_threshold: 300,
+              spend_threshold: 200,
+              is_default: false,
+              sort_order: 2,
+            },
           ],
+        })
+      }
+
+      if (method === 'GET' && pathname === '/api/v1/public/captcha/image') {
+        captchaSeq += 1
+        return sendJson(res, 200, {
+          status_code: 0,
+          msg: 'ok',
+          data: {
+            captcha_id: `cap-syn-${captchaSeq}`,
+            image_base64:
+              'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+          },
+        })
+      }
+
+      if (method === 'POST' && pathname === '/api/v1/auth/send-verify-code') {
+        const body = await readJsonBody(req)
+        recordedSendVerifyCodeCalls.push({
+          email: String(body?.email || ''),
+          purpose: String(body?.purpose || ''),
+          token,
+          hasCaptchaCode: Boolean(body?.captcha_payload?.captcha_code),
+        })
+        return sendJson(res, 200, { status_code: 0, msg: 'ok', data: null })
+      }
+
+      if (method === 'POST' && pathname === '/api/v1/auth/register') {
+        const body = await readJsonBody(req)
+        const created = backend.registerAccount(String(body?.email || '').trim())
+        return sendJson(res, 200, {
+          status_code: 0,
+          msg: 'ok',
+          data: {
+            token: created.token,
+            user: {
+              id: created.id,
+              email: created.email,
+              nickname: created.nickname,
+              email_verified_at: created.email_verified_at,
+              locale: 'zh-CN',
+              member_level_id: 1,
+              total_recharged: '0.00',
+              total_spent: '0.00',
+            },
+          },
         })
       }
 
       if (method === 'POST' && pathname === '/api/v1/auth/login') {
         const body = await readJsonBody(req)
         const targetEmail = String(body?.email || '').trim().toLowerCase()
-        for (const candidateToken of ['tok-A', 'tok-B', 'tok-legacy', 'tok-verified', 'tok-placeholder']) {
-          const acc = backend.getAccountByToken(candidateToken)
-          if (acc && acc.email.trim().toLowerCase() === targetEmail) {
-            return sendJson(res, 200, {
-              status_code: 0,
-              msg: 'ok',
-              data: {
-                requires_totp: false,
-                token: acc.token,
-                user: {
-                  id: acc.id,
-                  email: acc.email,
-                  nickname: acc.nickname,
-                  email_verified_at: acc.email_verified_at,
-                },
+        if (totpChallengeEmails.has(targetEmail)) {
+          return sendJson(res, 200, {
+            status_code: 0,
+            msg: 'ok',
+            data: {
+              requires_totp: true,
+              challenge_token: 'chal-2fa-test',
+              challenge_expires_at: new Date(Date.now() + 300_000).toISOString(),
+            },
+          })
+        }
+        const acc = backend.findAccountByEmail(targetEmail)
+        if (acc) {
+          return sendJson(res, 200, {
+            status_code: 0,
+            msg: 'ok',
+            data: {
+              requires_totp: false,
+              token: acc.token,
+              user: {
+                id: acc.id,
+                email: acc.email,
+                nickname: acc.nickname,
+                email_verified_at: acc.email_verified_at,
+                locale: 'zh-CN',
+                member_level_id: 1,
+                total_recharged: '120.00',
+                total_spent: '88.00',
               },
-            })
-          }
+            },
+          })
         }
         return sendJson(res, 401, { status_code: 401, msg: 'invalid_credentials', data: null })
       }
@@ -297,6 +423,9 @@ async function startSyntheticServer() {
       }
 
       if (method === 'GET' && pathname === '/api/v1/me') {
+        const accAtRequestStart = backend.getAccountByToken(token)
+          ? { ...backend.getAccountByToken(token)! }
+          : null
         const gate = slowProfileGates.get(token)
         if (gate) await gate.promise
         if (token && force401ForTokens.has(token)) {
@@ -306,7 +435,7 @@ async function startSyntheticServer() {
           failNextMeCount -= 1
           return sendJson(res, 200, { status_code: 500, msg: '临时获取账户资料失败', data: null })
         }
-        const acc = backend.getAccountByToken(token)
+        const acc = accAtRequestStart || backend.getAccountByToken(token)
         if (!acc) return sendJson(res, 401, { status_code: 401, msg: 'unauthorized', data: null })
         return sendJson(res, 200, {
           status_code: 0,
@@ -320,10 +449,64 @@ async function startSyntheticServer() {
             email_change_mode: acc.placeholder_email ? 'bind_only' : 'change_with_old_and_new',
             password_change_mode: 'change_with_old',
             member_level_id: 1,
-            total_recharged: '0.00',
+            total_recharged: '120.00',
             total_spent: '88.00',
           },
         })
+      }
+
+      if (method === 'GET' && pathname === '/api/v1/me/login-logs') {
+        const acc = backend.getAccountByToken(token)
+        if (!acc) return sendJson(res, 401, { status_code: 401, msg: 'unauthorized', data: null })
+        return sendJson(res, 200, { status_code: 0, msg: 'ok', data: [] })
+      }
+
+      if (method === 'GET' && pathname === '/api/v1/me/telegram') {
+        const acc = backend.getAccountByToken(token)
+        if (!acc) return sendJson(res, 401, { status_code: 401, msg: 'unauthorized', data: null })
+        return sendJson(res, 200, { status_code: 0, msg: 'ok', data: { bound: false } })
+      }
+
+      if (method === 'POST' && pathname === '/api/v1/me/email/send-verify-code') {
+        const acc = backend.getAccountByToken(token)
+        if (!acc) return sendJson(res, 401, { status_code: 401, msg: 'unauthorized', data: null })
+        await readJsonBody(req)
+        return sendJson(res, 200, { status_code: 0, msg: 'ok', data: null })
+      }
+
+      if (method === 'POST' && pathname === '/api/v1/me/email/change') {
+        recordedProtectedApiCalls.push({ method, pathname, token })
+        const acc = backend.getAccountByToken(token)
+        if (!acc) return sendJson(res, 401, { status_code: 401, msg: 'unauthorized', data: null })
+        const body = await readJsonBody(req)
+        const updated = backend.rebindAccountEmail(token, String(body?.new_email || ''))!
+        return sendJson(res, 200, {
+          status_code: 0,
+          msg: 'ok',
+          data: {
+            id: updated.id,
+            email: updated.email,
+            nickname: updated.nickname,
+            email_verified_at: updated.email_verified_at,
+            locale: 'zh-CN',
+            email_change_mode: 'change_with_old_and_new',
+            password_change_mode: 'change_with_old',
+            member_level_id: 1,
+            total_recharged: '120.00',
+            total_spent: '88.00',
+          },
+        })
+      }
+
+      if (method === 'PUT' && pathname === '/api/v1/me/password') {
+        recordedProtectedApiCalls.push({ method, pathname, token })
+        await readJsonBody(req)
+        if (holdChangePasswordGate) {
+          await holdChangePasswordGate.promise
+        }
+        const acc = backend.getAccountByToken(token)
+        if (!acc) return sendJson(res, 401, { status_code: 401, msg: 'unauthorized', data: null })
+        return sendJson(res, 200, { status_code: 0, msg: 'ok', data: null })
       }
 
       if (method === 'POST' && pathname === '/api/v1/orders/sync-guest') {
@@ -415,8 +598,141 @@ async function startSyntheticServer() {
         return sendJson(res, out.status, out.body)
       }
 
+      if (method === 'GET' && pathname === '/api/v1/wallet') {
+        recordedProtectedApiCalls.push({ method, pathname, token })
+        const acc = backend.getAccountByToken(token)
+        if (!acc) return sendJson(res, 401, { status_code: 401, msg: 'unauthorized', data: null })
+        return sendJson(res, 200, {
+          status_code: 0,
+          msg: 'ok',
+          data: { balance: acc.id === 1 ? '999.00' : '250.00' },
+        })
+      }
+
+      if (method === 'GET' && pathname === '/api/v1/wallet/transactions') {
+        recordedProtectedApiCalls.push({ method, pathname, token })
+        const acc = backend.getAccountByToken(token)
+        if (!acc) return sendJson(res, 401, { status_code: 401, msg: 'unauthorized', data: null })
+        const rows =
+          acc.id === 1
+            ? [{ id: 1, type: 'recharge', direction: 'in', amount: '999.00', balance_after: '999.00', remark: 'ALICE-SECRET-TX', created_at: '2026-12-15T00:05:00Z' }]
+            : [{ id: 2, type: 'recharge', direction: 'in', amount: '250.00', balance_after: '250.00', remark: 'BOB-OWN-TX', created_at: '2026-12-15T00:05:00Z' }]
+        return sendJson(res, 200, {
+          status_code: 0,
+          msg: 'ok',
+          data: rows,
+          pagination: { page: 1, page_size: 20, total: rows.length, total_page: 1 },
+        })
+      }
+
+      if (method === 'POST' && pathname === '/api/v1/wallet/payment-channels') {
+        recordedProtectedApiCalls.push({ method, pathname, token })
+        const acc = backend.getAccountByToken(token)
+        if (!acc) return sendJson(res, 401, { status_code: 401, msg: 'unauthorized', data: null })
+        return sendJson(res, 200, {
+          status_code: 0,
+          msg: 'ok',
+          data: [{ id: 1, name: 'Alipay', channel_type: 'alipay', provider_type: 'alipay', fee_rate: '0', fixed_fee: '0', min_amount: '1.00', max_amount: '10000.00' }],
+        })
+      }
+
+      if (method === 'POST' && pathname === '/api/v1/wallet/recharge') {
+        recordedProtectedApiCalls.push({ method, pathname, token })
+        const acc = backend.getAccountByToken(token)
+        if (!acc) return sendJson(res, 401, { status_code: 401, msg: 'unauthorized', data: null })
+        await readJsonBody(req)
+        return sendJson(res, 200, {
+          status_code: 0,
+          msg: 'ok',
+          data: { recharge_no: acc.id === 1 ? 'WR-ALICE-999' : 'WR-BOB-250' },
+        })
+      }
+
+      if (method === 'POST' && pathname === '/api/v1/gift-cards/redeem') {
+        recordedProtectedApiCalls.push({ method, pathname, token })
+        const acc = backend.getAccountByToken(token)
+        if (!acc) return sendJson(res, 401, { status_code: 401, msg: 'unauthorized', data: null })
+        const body = await readJsonBody(req)
+        return sendJson(res, 200, {
+          status_code: 0,
+          msg: 'ok',
+          data: {
+            wallet_delta: '50.00',
+            gift_card: { code: body?.code || 'GC-TEST', amount: '50.00', currency: 'CNY' },
+            wallet: { balance: acc.id === 1 ? '1049.00' : '300.00' },
+          },
+        })
+      }
+
+      if (method === 'GET' && pathname === '/api/v1/affiliate/dashboard') {
+        recordedProtectedApiCalls.push({ method, pathname, token })
+        const acc = backend.getAccountByToken(token)
+        if (!acc) return sendJson(res, 401, { status_code: 401, msg: 'unauthorized', data: null })
+        return sendJson(res, 200, {
+          status_code: 0,
+          msg: 'ok',
+          data: {
+            opened: true,
+            affiliate_code: acc.id === 1 ? 'AFF-ALICE' : 'AFF-BOB',
+            available_commission: '100.00',
+            pending_commission: '0.00',
+            withdrawn_commission: '0.00',
+            click_count: 5,
+            valid_order_count: 1,
+            conversion_rate: 20,
+          },
+        })
+      }
+
+      if (method === 'GET' && (pathname === '/api/v1/affiliate/commissions' || pathname === '/api/v1/affiliate/withdraws')) {
+        recordedProtectedApiCalls.push({ method, pathname, token })
+        const acc = backend.getAccountByToken(token)
+        if (!acc) return sendJson(res, 401, { status_code: 401, msg: 'unauthorized', data: null })
+        return sendJson(res, 200, {
+          status_code: 0,
+          msg: 'ok',
+          data: [],
+          pagination: { page: 1, page_size: 20, total: 0, total_page: 1 },
+        })
+      }
+
+      if (method === 'POST' && pathname === '/api/v1/affiliate/withdraws') {
+        recordedProtectedApiCalls.push({ method, pathname, token })
+        const acc = backend.getAccountByToken(token)
+        if (!acc) return sendJson(res, 401, { status_code: 401, msg: 'unauthorized', data: null })
+        const body = await readJsonBody(req)
+        return sendJson(res, 200, {
+          status_code: 0,
+          msg: 'ok',
+          data: { id: 1, amount: body?.amount || '10.00', channel: body?.channel || 'Alipay', status: 'pending_review' },
+        })
+      }
+
+      if (method === 'GET' && pathname === '/api/v1/api-credential') {
+        recordedProtectedApiCalls.push({ method, pathname, token })
+        const acc = backend.getAccountByToken(token)
+        if (!acc) return sendJson(res, 401, { status_code: 401, msg: 'unauthorized', data: null })
+        return sendJson(res, 200, {
+          status_code: 0,
+          msg: 'ok',
+          data: { id: acc.id, api_key: `ak_user_${acc.id}`, api_secret_tail: `000${acc.id}`, status: 'approved', is_active: true },
+        })
+      }
+
+      if (method === 'POST' && pathname === '/api/v1/api-credential/regenerate') {
+        recordedProtectedApiCalls.push({ method, pathname, token })
+        const acc = backend.getAccountByToken(token)
+        if (!acc) return sendJson(res, 401, { status_code: 401, msg: 'unauthorized', data: null })
+        return sendJson(res, 200, {
+          status_code: 0,
+          msg: 'ok',
+          data: { api_secret: `sk_secret_for_user_${acc.id}_only` },
+        })
+      }
+
       if (method === 'GET' && pathname === '/api/v1/wallet/recharges') {
         recordedRechargeCalls.push({ pathname, token })
+        recordedProtectedApiCalls.push({ method, pathname, token })
         const acc = backend.getAccountByToken(token)
         if (!acc) return sendJson(res, 401, { status_code: 401, msg: 'unauthorized', data: null })
         const items =
@@ -476,6 +792,9 @@ async function startSyntheticServer() {
       }
 
       if (method === 'POST' && pathname === '/api/v1/me/2fa/enable') {
+        if (holdEnable2faGate) {
+          await holdEnable2faGate.promise
+        }
         const acc = backend.getAccountByToken(token)
         if (!acc) return sendJson(res, 401, { status_code: 401, msg: 'unauthorized', data: null })
         const renewedToken = `${token}-2fa-renewed`
@@ -500,12 +819,67 @@ async function startSyntheticServer() {
         })
       }
 
-      if (method === 'POST' && pathname === '/api/v1/auth/forgot-password') {
+      if (method === 'POST' && pathname === '/api/v1/me/2fa/recovery-codes/regenerate') {
+        const acc = backend.getAccountByToken(token)
+        if (!acc) return sendJson(res, 401, { status_code: 401, msg: 'unauthorized', data: null })
         await readJsonBody(req)
+        return sendJson(res, 200, {
+          status_code: 0,
+          msg: 'ok',
+          data: {
+            recovery_codes: [
+              'RC01-AAAA',
+              'RC02-BBBB',
+              'RC03-CCCC',
+              'RC04-DDDD',
+              'RC05-EEEE',
+              'RC06-FFFF',
+              'RC07-GGGG',
+              'RC08-HHHH',
+            ],
+          },
+        })
+      }
+
+      if (method === 'POST' && pathname === '/api/v1/auth/forgot-password') {
+        const body = await readJsonBody(req)
+        recordedForgotCalls.push({ email: String(body?.email || ''), token })
         if (holdForgotPasswordGate) {
           await holdForgotPasswordGate.promise
         }
         return sendJson(res, 200, { status_code: 0, msg: 'ok', data: null })
+      }
+
+      if (method === 'POST' && pathname === '/api/v1/guest/orders/preview') {
+        recordedGuestCheckoutCalls.push({ pathname, token })
+        await readJsonBody(req)
+        return sendJson(res, 200, {
+          status_code: 0,
+          msg: 'ok',
+          data: {
+            currency: 'CNY',
+            original_amount: '88.00',
+            discount_amount: '0.00',
+            promotion_discount_amount: '0.00',
+            total_amount: '88.00',
+            items: [],
+          },
+        })
+      }
+
+      if (method === 'POST' && pathname === '/api/v1/guest/orders/create-and-pay') {
+        recordedGuestCheckoutCalls.push({ pathname, token })
+        await readJsonBody(req)
+        return sendJson(res, 200, {
+          status_code: 0,
+          msg: 'ok',
+          data: {
+            order_no: 'ORD-ANON-GUEST-CHECKOUT-1',
+            payment_id: 901,
+            interaction_mode: 'qr',
+            qr_code: 'https://pay.example.invalid/qr/ORD-ANON-GUEST-CHECKOUT-1',
+          },
+        })
       }
 
       if (method === 'GET' && pathname === '/api/v1/guest/orders') {
@@ -565,12 +939,17 @@ async function startSyntheticServer() {
     server.listen(0, '127.0.0.1', () => resolve())
   })
   const address = server.address() as { port: number }
+  assert.ok(address.port > 0, 'Expected the OS to assign a local port')
 
   return {
     baseUrl: `http://127.0.0.1:${address.port}`,
+    port: address.port,
     resetScenario,
     setEmailVerificationEnabled: (v: boolean) => {
       emailVerificationEnabled = v
+    },
+    setResetSendCodeImageCaptchaEnabled: (v: boolean) => {
+      resetSendCodeImageCaptchaEnabled = v
     },
     setFailNextMeCount: (n: number) => {
       failNextMeCount = n
@@ -584,12 +963,23 @@ async function startSyntheticServer() {
     setHoldForgotPasswordGate: (gate: DeferredGate | null) => {
       holdForgotPasswordGate = gate
     },
+    setHoldEnable2faGate: (gate: DeferredGate | null) => {
+      holdEnable2faGate = gate
+    },
+    setHoldChangePasswordGate: (gate: DeferredGate | null) => {
+      holdChangePasswordGate = gate
+    },
     slowProfileGates,
     slowOrdersGates,
     slowDetailGates,
     force401ForTokens,
+    totpChallengeEmails,
     recordedSyncCalls,
     recordedRechargeCalls,
+    recordedProtectedApiCalls,
+    recordedSendVerifyCodeCalls,
+    recordedForgotCalls,
+    recordedGuestCheckoutCalls,
     recordedGuestGetQueries,
     getBackend: () => backend,
     close: () =>
@@ -612,7 +1002,19 @@ async function run() {
   const consoleErrors: string[] = []
   const allDiagnosticLogs: string[] = []
   const screenshots: string[] = []
-  const SENSITIVE_SECRETS = ['GuestPwSecret!2026', 'tok-A', 'tok-B', 'tok-legacy', 'tok-verified']
+  const SENSITIVE_SECRETS = [
+    'GuestPwSecret!2026',
+    'OldRebindPw!2026',
+    'NewRebindGuestPw!2026',
+    'sk_secret_for_user_1_only',
+    'sk_secret_for_user_2_only',
+    'chal-2fa-test',
+    'tok-A',
+    'tok-B',
+    'tok-rebind',
+    'tok-legacy',
+    'tok-verified',
+  ]
 
   const attachDiagnostics = (page: any, tag: string) => {
     page.on('pageerror', (err: Error) => {
@@ -636,6 +1038,12 @@ async function run() {
     return fullPath
   }
 
+  // A login URL can already contain the target in ?redirect=. Wait for the actual destination.
+  const waitForRoute = (page: any, pathname: string, redirect?: string) =>
+    page.waitForURL((url: URL) =>
+      url.pathname === pathname && (redirect === undefined || url.searchParams.get('redirect') === redirect),
+    )
+
   const spaPush = async (page: any, targetPath: string) => {
     await page.evaluate(async (p: string) => {
       const appEl = document.querySelector('#app') as any
@@ -643,6 +1051,7 @@ async function run() {
       if (!router) throw new Error('Vue router instance not found on #app')
       await router.push(p)
     }, targetPath)
+    await page.waitForTimeout(250)
   }
 
   try {
@@ -682,6 +1091,14 @@ async function run() {
               nickname: 'VerifiedBuyer',
               email_verified_at: '2026-12-15T00:00:00Z',
               has_verified_receipt: true,
+            },
+            {
+              id: 4,
+              token: 'tok-rebind',
+              email: 'rebind-old@example.com',
+              nickname: 'RebindBuyer',
+              email_verified_at: '2026-12-15T00:00:00Z',
+              has_verified_receipt: false,
             },
           ],
           orders: [
@@ -763,6 +1180,17 @@ async function run() {
               paid_at: '2026-12-15T00:20:00Z',
               refunded_amount: '0.00',
             }),
+            buildSyntheticOrderFixture({
+              id: 401,
+              order_no: 'ORD-REBIND-NEW-GUEST',
+              user_id: 0,
+              guest_email: 'rebind-new@example.com',
+              guest_password: 'NewRebindGuestPw!2026',
+              total_amount: '268.00',
+              status: 'completed',
+              paid_at: '2026-12-15T00:22:00Z',
+              refunded_amount: '0.00',
+            }),
           ],
         })
 
@@ -794,7 +1222,7 @@ async function run() {
         await page.locator('input[type="email"]').fill('alice@example.com')
         await page.locator('input[type="password"]').fill('Password123!')
         await page.locator('form button[type="submit"]').click()
-        await page.waitForURL('**/me')
+        await waitForRoute(page, '/me')
         await page.waitForTimeout(120)
 
         // Simulate cross-tab token mismatch first (Pinia still has tok-A, localStorage switched to tok-B) -> visiting /me/orders must NOT send A's password to B!
@@ -820,7 +1248,7 @@ async function run() {
         await page.locator('input[type="email"]').fill('bob@example.com')
         await page.locator('input[type="password"]').fill('Password123!')
         await page.locator('form button[type="submit"]').click()
-        await page.waitForURL('**/me')
+        await waitForRoute(page, '/me')
         await page.waitForSelector('text=Bob-Current')
         await page.waitForSelector('text=ORD-GUEST-LINKED')
 
@@ -835,11 +1263,140 @@ async function run() {
         assert.ok(overviewText.includes('Bob-Current'), `${template}: expected Bob-Current on overview`)
         assert.ok(!overviewText.includes('Alice-Stale'), `${template}: late Alice profile must not overwrite Bob`)
         assert.ok(!overviewText.includes('ORD-ALICE-OLD'), `${template}: late Alice orders must not overwrite Bob`)
+        assert.ok(
+          overviewText.includes('120.00') && overviewText.includes('300.00') && overviewText.includes('88.00') && overviewText.includes('200.00'),
+          `${template}: Item 8 member upgrade progress must still render from userProfileStore`,
+        )
+        const cachedBobProfile = await page.evaluate(() => JSON.parse(localStorage.getItem('user_profile') || '{}'))
+        assert.equal('total_spent' in cachedBobProfile, false, `${template}: Item 8 user_profile must never persist total_spent`)
+        assert.equal('total_recharged' in cachedBobProfile, false, `${template}: Item 8 user_profile must never persist total_recharged`)
         assert.equal(
           await page.evaluate(() => localStorage.getItem('user_token')),
           'tok-B',
           `${template}: active token must remain tok-B`,
         )
+
+        // Item 8 legacy cache upgrade check in a fresh tab with pre-seeded dirty user_profile (with active user_token)
+        {
+          const legacyCachePage = await context.newPage()
+          attachDiagnostics(legacyCachePage, `${template}-legacy-cache`)
+          await legacyCachePage.addInitScript(() => {
+            if (!sessionStorage.getItem('__seeded_legacy_cache')) {
+              sessionStorage.setItem('__seeded_legacy_cache', '1')
+              localStorage.setItem(
+                'user_profile',
+                JSON.stringify({
+                  id: 2,
+                  email: 'bob@example.com',
+                  nickname: 'Bob-Current',
+                  member_level_id: 1,
+                  total_spent: '999.99',
+                  total_recharged: '888.88',
+                  wallet_balance: '777.77',
+                }),
+              )
+            }
+          })
+          await legacyCachePage.goto(`${srv.baseUrl}/`, { waitUntil: 'networkidle' })
+          const cleanedProfile = await legacyCachePage.evaluate(() => JSON.parse(localStorage.getItem('user_profile') || '{}'))
+          assert.equal('total_spent' in cleanedProfile, false, `${template}: legacy user_profile cache must strip total_spent on boot`)
+          assert.equal('total_recharged' in cleanedProfile, false, `${template}: legacy user_profile cache must strip total_recharged on boot`)
+          assert.equal('wallet_balance' in cleanedProfile, false, `${template}: legacy user_profile cache must strip unknown fields on boot`)
+          assert.equal(cleanedProfile.email, 'bob@example.com')
+          await legacyCachePage.close()
+        }
+
+        // Item 8b: Orphan legacy financial user_profile WITHOUT user_token in isolated browser context -> real reload purges user_profile while keeping business keys & allowing clean new-account login
+        {
+          const orphanCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+          const orphanPage = await orphanCtx.newPage()
+          attachDiagnostics(orphanPage, `${template}-orphan-profile-reload`)
+
+          await orphanPage.goto(`${srv.baseUrl}/auth/login`, { waitUntil: 'networkidle' })
+          await orphanPage.evaluate((tpl) => {
+            localStorage.removeItem('user_token')
+            localStorage.setItem(
+              'user_profile',
+              JSON.stringify({
+                id: 1,
+                email: 'alice@example.com',
+                nickname: 'Alice-Stale',
+                member_level_id: 1,
+                total_spent: '999.99',
+                total_recharged: '888.88',
+                wallet_balance: '777.77',
+              }),
+            )
+            localStorage.setItem(
+              'guest_order_auth',
+              JSON.stringify({ email: 'bob@example.com', order_password: 'GuestPwSecret!2026' }),
+            )
+            localStorage.setItem('dj-storefront-template', tpl)
+            localStorage.setItem('locale', 'zh-CN')
+          }, template)
+
+          await orphanPage.reload({ waitUntil: 'networkidle' })
+
+          const afterOrphanReload = await orphanPage.evaluate(() => {
+            const appEl = document.querySelector('#app') as any
+            const authStore = appEl?.__vue_app__?.config?.globalProperties?.$pinia?._s?.get('user-auth')
+            const profileStore = appEl?.__vue_app__?.config?.globalProperties?.$pinia?._s?.get('user-profile')
+            return {
+              rawToken: localStorage.getItem('user_token'),
+              rawProfile: localStorage.getItem('user_profile'),
+              guestAuth: localStorage.getItem('guest_order_auth'),
+              piniaToken: authStore?.token ?? null,
+              piniaAuthenticated: Boolean(authStore?.isAuthenticated),
+              piniaUser: authStore?.user ?? null,
+              profileStoreData: profileStore?.profile ?? null,
+              bodyText: document.body.innerText,
+            }
+          })
+
+          assert.equal(afterOrphanReload.rawToken, null, `${template}: user_token remains absent after reload`)
+          assert.equal(
+            afterOrphanReload.rawProfile,
+            null,
+            `${template}: orphan legacy financial user_profile without user_token must be deleted on reload`,
+          )
+          assert.equal(afterOrphanReload.piniaToken, '', `${template}: Pinia token must be empty without user_token`)
+          assert.equal(afterOrphanReload.piniaAuthenticated, false, `${template}: Pinia isAuthenticated must be false`)
+          assert.equal(afterOrphanReload.piniaUser, null, `${template}: Pinia user must be null and unreadable`)
+          assert.equal(afterOrphanReload.profileStoreData, null, `${template}: userProfileStore must be null`)
+          assert.ok(
+            !afterOrphanReload.bodyText.includes('Alice-Stale') &&
+              !afterOrphanReload.bodyText.includes('alice@example.com') &&
+              !afterOrphanReload.bodyText.includes('999.99') &&
+              !afterOrphanReload.bodyText.includes('888.88'),
+            `${template}: orphan financial profile must not leak into DOM`,
+          )
+          assert.equal(
+            JSON.parse(afterOrphanReload.guestAuth || '{}').email,
+            'bob@example.com',
+            `${template}: business storage guest_order_auth must remain intact across tokenless profile cleanup`,
+          )
+
+          // Verify normal new-account login works cleanly right after orphan profile cleanup
+          await orphanPage.locator('input[type="email"]').fill('bob@example.com')
+          await orphanPage.locator('input[type="password"]').fill('Password123!')
+          await orphanPage.locator('form button[type="submit"]').click()
+          await waitForRoute(orphanPage, '/me/orders')
+          await orphanPage.waitForSelector('text=ORD-BOB-PAID')
+
+          const postLoginCheck = await orphanPage.evaluate(() => ({
+            token: localStorage.getItem('user_token'),
+            profile: JSON.parse(localStorage.getItem('user_profile') || 'null'),
+            bodyText: document.body.innerText,
+          }))
+          assert.equal(postLoginCheck.token, 'tok-B', `${template}: new account login stores tok-B`)
+          assert.equal(postLoginCheck.profile?.email, 'bob@example.com', `${template}: new account profile persisted cleanly`)
+          assert.equal('total_spent' in (postLoginCheck.profile || {}), false, `${template}: new login profile strips total_spent`)
+          assert.equal('total_recharged' in (postLoginCheck.profile || {}), false, `${template}: new login profile strips total_recharged`)
+          assert.equal(postLoginCheck.bodyText.includes('Alice-Stale'), false, `${template}: no stale Alice data after Bob login`)
+          await snap(orphanPage, `rework4-${template}-desktop-orphan-profile-relogin.png`)
+
+          await orphanCtx.close()
+        }
 
         await snap(page, `rework1-${template}-desktop-overview.png`)
 
@@ -911,43 +1468,169 @@ async function run() {
         )
         await snap(page, `rework1-${template}-desktop-guest-recheck.png`)
 
-        // --- Rework 2 Item 1: OrdersPanel Recharge list & stats bind panel token (never read other tab's token from localStorage) ---
+        // --- Item 2: Unified userApi & auth store session mismatch guard across Orders/Recharge, Wallet, GiftCard, Affiliate, API Credential & delayed Password Change ---
+        const restoreBobSession = async () => {
+          await page.evaluate(() => {
+            const appEl = document.querySelector('#app') as any
+            const pinia = appEl?.__vue_app__?.config?.globalProperties?.$pinia
+            const authStore = pinia?._s?.get('user-auth')
+            localStorage.setItem('user_token', 'tok-B')
+            localStorage.setItem(
+              'user_profile',
+              JSON.stringify({ id: 2, email: 'bob@example.com', nickname: 'Bob-Current', member_level_id: 1 }),
+            )
+            authStore?.setToken('tok-B')
+            authStore?.setUser({ id: 2, email: 'bob@example.com', nickname: 'Bob-Current', member_level_id: 1 })
+          })
+        }
+
+        // 2a. OrdersPanel Recharge tab during storage mismatch window -> must NOT borrow tok-A, must evict Bob's stale page in memory without deleting tok-A
         await spaPush(page, '/me/orders')
         await page.waitForSelector('text=ORD-BOB-PAID')
-        const rechargeCallsBefore = srv.recordedRechargeCalls.length
-        // Simulate another tab switching shared localStorage to Alice ('tok-A') while this tab's OrdersPanel belongs to Bob ('tok-B')
+        const protectedBeforeRecharge = srv.recordedProtectedApiCalls.length
         await page.evaluate(() => {
           localStorage.setItem('user_token', 'tok-A')
         })
         await page.getByRole('button', { name: '余额充值订单' }).click()
-        await page.waitForSelector('text=RCH-BOB-OWN-200')
-        const rechargeBodyText = await page.locator('body').innerText()
-        assert.ok(rechargeBodyText.includes('RCH-BOB-OWN-200'), `${template}: Bob's own recharge must display`)
+        await waitForRoute(page, '/auth/login')
         assert.equal(
-          rechargeBodyText.includes('RCH-ALICE-OTHER-100'),
+          srv.recordedProtectedApiCalls.slice(protectedBeforeRecharge).some((c) => c.token === 'tok-A'),
           false,
-          `${template}: other tab's recharge must NEVER display in Bob's panel`,
-        )
-        const recentRechargeCalls = srv.recordedRechargeCalls.slice(rechargeCallsBefore)
-        assert.ok(
-          recentRechargeCalls.some((c) => c.pathname === '/api/v1/wallet/recharges' && c.token === 'tok-B'),
-          `${template}: walletAPI.rechargeOrders must send bound tok-B`,
-        )
-        assert.ok(
-          recentRechargeCalls.some((c) => c.pathname === '/api/v1/wallet/recharges/stats' && c.token === 'tok-B'),
-          `${template}: walletAPI.rechargeStats must send bound tok-B`,
+          `${template}: OrdersPanel recharge must NEVER send tok-A during mismatch window`,
         )
         assert.equal(
-          recentRechargeCalls.some((c) => c.token === 'tok-A'),
+          (await page.locator('body').innerText()).includes('RCH-ALICE-OTHER-100'),
           false,
-          `${template}: wallet recharge requests must NEVER use tok-A from shared localStorage`,
+          `${template}: Alice's recharge must NEVER render in Bob's mismatched page`,
         )
-        // Restore localStorage to Bob's active session token before 2FA test
-        await page.evaluate(() => {
-          localStorage.setItem('user_token', 'tok-B')
-        })
+        assert.equal(
+          await page.evaluate(() => localStorage.getItem('user_token')),
+          'tok-A',
+          `${template}: stale page eviction must NOT delete tok-A from shared localStorage`,
+        )
 
-        // --- Rework 2 Item 4 (BOTH classic & vault): Enabling 2FA rotates token without unmounting SecurityPanel or losing 8 recovery codes ---
+        // 2b. WalletPanel (balance / transactions / recharge submit) during mismatch window
+        await restoreBobSession()
+        await spaPush(page, '/me/wallet')
+        await page.waitForSelector('text=250.00')
+        await page.locator('input[inputmode="decimal"], input[placeholder*="金额"], input[type="text"]').first().fill('20')
+        await page.waitForTimeout(360)
+        const protectedBeforeWalletMismatch = srv.recordedProtectedApiCalls.length
+        await page.evaluate(() => {
+          localStorage.setItem('user_token', 'tok-A')
+        })
+        await page.locator('form button[type="submit"]').first().click()
+        await waitForRoute(page, '/auth/login')
+        assert.equal(
+          srv.recordedProtectedApiCalls.slice(protectedBeforeWalletMismatch).some((c) => c.token === 'tok-A'),
+          false,
+          `${template}: WalletPanel recharge/read must NEVER send tok-A during mismatch window`,
+        )
+        assert.equal(await page.evaluate(() => localStorage.getItem('user_token')), 'tok-A')
+
+        // 2c. GiftCardPanel redeem during mismatch window
+        await restoreBobSession()
+        await spaPush(page, '/me/gift-cards')
+        await page.locator('input[maxlength="80"]').waitFor({ state: 'visible' })
+        await page.locator('input[maxlength="80"]').fill('GC-BOB-ONLY')
+        const protectedBeforeRedeem = srv.recordedProtectedApiCalls.length
+        await page.evaluate(() => {
+          localStorage.setItem('user_token', 'tok-A')
+        })
+        await page.locator('form button[type="submit"]').click()
+        await waitForRoute(page, '/auth/login')
+        assert.equal(
+          srv.recordedProtectedApiCalls.slice(protectedBeforeRedeem).some((c) => c.token === 'tok-A'),
+          false,
+          `${template}: GiftCardPanel redeem must NEVER send tok-A during mismatch window`,
+        )
+        assert.equal(await page.evaluate(() => localStorage.getItem('user_token')), 'tok-A')
+
+        // 2d. AffiliatePanel withdraw submit during mismatch window
+        await restoreBobSession()
+        await spaPush(page, '/me/affiliate')
+        await page.waitForSelector('text=AFF-BOB')
+        const affiliateInputs = page.locator('form input')
+        await affiliateInputs.nth(0).fill('15')
+        await affiliateInputs.nth(1).fill('Alipay')
+        await affiliateInputs.nth(2).fill('bob-alipay@example.com')
+        const protectedBeforeWithdraw = srv.recordedProtectedApiCalls.length
+        await page.evaluate(() => {
+          localStorage.setItem('user_token', 'tok-A')
+        })
+        await page.locator('form button[type="submit"]').click()
+        await waitForRoute(page, '/auth/login')
+        assert.equal(
+          srv.recordedProtectedApiCalls.slice(protectedBeforeWithdraw).some((c) => c.token === 'tok-A'),
+          false,
+          `${template}: AffiliatePanel withdraw must NEVER send tok-A during mismatch window`,
+        )
+        assert.equal(await page.evaluate(() => localStorage.getItem('user_token')), 'tok-A')
+
+        // 2e. ApiPanel regenerate API secret during mismatch window
+        await restoreBobSession()
+        await spaPush(page, '/me/api')
+        await page.waitForSelector('text=ak_user_2')
+        const protectedBeforeRegen = srv.recordedProtectedApiCalls.length
+        await page.evaluate(() => {
+          localStorage.setItem('user_token', 'tok-A')
+        })
+        await page.getByRole('button', { name: /生成密钥|重新生成/ }).first().click()
+        const confirmDialogBtn = page.getByRole('button', { name: /确认重新生成|确认/ })
+        if ((await confirmDialogBtn.count()) > 0) {
+          await confirmDialogBtn.last().click()
+        }
+        await waitForRoute(page, '/auth/login')
+        assert.equal(
+          srv.recordedProtectedApiCalls.slice(protectedBeforeRegen).some((c) => c.token === 'tok-A'),
+          false,
+          `${template}: ApiPanel regenerate must NEVER send tok-A during mismatch window`,
+        )
+        assert.equal(
+          (await page.locator('body').innerText()).includes('sk_secret_for_user_1_only'),
+          false,
+          `${template}: Alice's regenerated API secret must NEVER appear in Bob's session`,
+        )
+        assert.equal(await page.evaluate(() => localStorage.getItem('user_token')), 'tok-A')
+
+        // 2f. Delayed password change from Bob ('tok-B') must NOT log out VerifiedBuyer ('tok-verified') after switch
+        await restoreBobSession()
+        await spaPush(page, '/me/security')
+        const pwInputs = page.locator('input[type="password"]')
+        await pwInputs.first().waitFor({ state: 'visible' })
+        const pwGate = createGate()
+        srv.setHoldChangePasswordGate(pwGate)
+        await pwInputs.nth(0).fill('OldPass123!')
+        await pwInputs.nth(1).fill('NewPass123!')
+        await pwInputs.nth(2).fill('NewPass123!')
+        await page.getByRole('button', { name: /更新密码|修改密码/ }).click()
+        await page.waitForTimeout(80)
+        // Switch storage & Pinia to VerifiedBuyer while Bob's PUT /me/password is still in flight
+        await page.evaluate(() => {
+          const appEl = document.querySelector('#app') as any
+          const pinia = appEl?.__vue_app__?.config?.globalProperties?.$pinia
+          const authStore = pinia?._s?.get('user-auth')
+          localStorage.setItem('user_token', 'tok-verified')
+          localStorage.setItem(
+            'user_profile',
+            JSON.stringify({ id: 3, email: 'verified@example.com', nickname: 'VerifiedBuyer' }),
+          )
+          authStore?.setToken('tok-verified')
+          authStore?.setUser({ id: 3, email: 'verified@example.com', nickname: 'VerifiedBuyer' })
+        })
+        pwGate.release()
+        await page.waitForTimeout(150)
+        srv.setHoldChangePasswordGate(null)
+        assert.equal(
+          await page.evaluate(() => localStorage.getItem('user_token')),
+          'tok-verified',
+          `${template}: Bob's delayed changePassword success must NEVER clear VerifiedBuyer's session`,
+        )
+
+        // Restore Bob's active session token before 2FA test
+        await restoreBobSession()
+
+        // --- Item 1 & Item 5 (BOTH classic & vault): Enabling 2FA preserves 8 codes, backdrop click does NOT dismiss, explicit confirm or real two-tab storage event clears ---
         await spaPush(page, '/me/security')
         const start2faBtn = page.getByRole('button', { name: /启用两步验证|啟用兩步驟驗證|Enable 2FA/i })
         await start2faBtn.waitFor({ state: 'visible' })
@@ -958,14 +1641,25 @@ async function run() {
 
         await page.waitForSelector('text=RC01-AAAA')
         await page.waitForTimeout(150)
-        const displayedCodes = await page.evaluate(() =>
-          Array.from(document.querySelectorAll('code'))
-            .map((el) => (el.textContent || '').trim())
-            .filter((txt) => /^RC0[1-8]-[A-H]{4}$/.test(txt)),
-        )
+        const readDisplayedCodes = () =>
+          page.evaluate(() =>
+            Array.from(document.querySelectorAll('code'))
+              .map((el) => (el.textContent || '').trim())
+              .filter((txt) => /^RC0[1-8]-[A-H]{4}$/.test(txt)),
+          )
+        const expectedEightCodes = [
+          'RC01-AAAA',
+          'RC02-BBBB',
+          'RC03-CCCC',
+          'RC04-DDDD',
+          'RC05-EEEE',
+          'RC06-FFFF',
+          'RC07-GGGG',
+          'RC08-HHHH',
+        ]
         assert.deepEqual(
-          displayedCodes,
-          ['RC01-AAAA', 'RC02-BBBB', 'RC03-CCCC', 'RC04-DDDD', 'RC05-EEEE', 'RC06-FFFF', 'RC07-GGGG', 'RC08-HHHH'],
+          await readDisplayedCodes(),
+          expectedEightCodes,
           `${template}: all 8 one-time recovery codes must remain visible after 2FA token rotation`,
         )
         assert.equal(
@@ -973,32 +1667,295 @@ async function run() {
           'tok-B-2fa-renewed',
           `${template}: 2FA token rotation persisted tok-B-2fa-renewed`,
         )
+
+        // Item 5: Real mouse click on modal backdrop outside dialog MUST NOT dismiss the 8 recovery codes!
+        await page.locator('[data-testid="twofa-recovery-backdrop"]').click({ position: { x: 40, y: 450 } })
+        await page.waitForTimeout(100)
+        assert.deepEqual(
+          await readDisplayedCodes(),
+          expectedEightCodes,
+          `${template}: Item 5 clicking backdrop must NOT dismiss recovery codes prematurely`,
+        )
         await snap(page, `rework2-${template}-desktop-2fa-recovery-codes.png`)
 
-        // Switching to a genuinely different account MUST immediately unmount/clear Bob's recovery codes
+        // Explicit acknowledge button MUST dismiss recovery codes
+        await page.getByRole('button', { name: /我已妥善保存|我已保存|I have saved/i }).click()
+        await page.waitForTimeout(80)
+        assert.deepEqual(await readDisplayedCodes(), [], `${template}: explicit confirm must dismiss recovery codes`)
+
+        // Re-open 8 recovery codes via Regenerate so we can test REAL TWO-TAB storage event clearing them immediately!
+        await page.getByRole('button', { name: /重新生成恢复码|重新產生恢復碼|Regenerate recovery codes/i }).click()
+        await page.locator('input[maxlength="6"]').fill('654321')
+        await page.getByRole('button', { name: /生成新恢复码|產生新恢復碼|Generate new codes/i }).click()
+        await page.waitForSelector('text=RC01-AAAA')
+        assert.deepEqual(await readDisplayedCodes(), expectedEightCodes)
+
+        // Item 1: REAL SECOND TAB in the same BrowserContext switches account -> real browser StorageEvent must immediately wipe Tab 1's recovery codes, profile, and orders without deleting Tab 2's login!
+        const tab2 = await context.newPage()
+        attachDiagnostics(tab2, `${template}-desktop-tab2`)
+        await tab2.goto(`${srv.baseUrl}/me`, { waitUntil: 'networkidle' })
+        // Tab 2 logs out via store/UI and logs in as VerifiedBuyer ('tok-verified') via real login form
+        await tab2.evaluate(() => {
+          const appEl = document.querySelector('#app') as any
+          const pinia = appEl?.__vue_app__?.config?.globalProperties?.$pinia
+          pinia?._s?.get('user-auth')?.clearAuth()
+        })
+        await spaPush(tab2, '/auth/login')
+        await tab2.locator('input[type="email"]').fill('verified@example.com')
+        await tab2.locator('input[type="password"]').fill('Password123!')
+        await tab2.locator('form button[type="submit"]').click()
+        await waitForRoute(tab2, '/me/orders')
+
+        // Tab 1 (page) receives REAL cross-tab StorageEvent: must immediately wipe recovery codes, profile, orders & redirect to /auth/login, while keeping tok-verified in localStorage!
+        await waitForRoute(page, '/auth/login')
+        assert.deepEqual(
+          await readDisplayedCodes(),
+          [],
+          `${template}: cross-tab account switch StorageEvent must immediately wipe Tab 1 recovery codes`,
+        )
+        const tab1ClearedState = await page.evaluate(() => {
+          const appEl = document.querySelector('#app') as any
+          const pinia = appEl?.__vue_app__?.config?.globalProperties?.$pinia
+          const authStore = pinia?._s?.get('user-auth')
+          const profileStore = pinia?._s?.get('user-profile')
+          return {
+            token: authStore?.token,
+            user: authStore?.user,
+            profile: profileStore?.profile,
+            ordersLen: profileStore?.recentOrders?.length ?? -1,
+            storageToken: localStorage.getItem('user_token'),
+          }
+        })
+        assert.equal(tab1ClearedState.token, '', `${template}: Tab 1 memory token cleared`)
+        assert.equal(tab1ClearedState.user, null, `${template}: Tab 1 memory user cleared`)
+        assert.equal(tab1ClearedState.profile, null, `${template}: Tab 1 memory profile cleared`)
+        assert.equal(tab1ClearedState.ordersLen, 0, `${template}: Tab 1 memory orders cleared`)
+        assert.equal(
+          tab1ClearedState.storageToken,
+          'tok-verified',
+          `${template}: Tab 1 eviction must NOT delete or overwrite Tab 2's tok-verified login`,
+        )
+
+        // Verify sessionless clearAuth() / setToken('') / setUser(null) in Tab 1 (whose memory is now empty) NEVER deletes or rewrites Tab 2's shared storage!
+        const storageAfterSessionlessCleanup = await page.evaluate(() => {
+          const appEl = document.querySelector('#app') as any
+          const authStore = appEl?.__vue_app__?.config?.globalProperties?.$pinia?._s?.get('user-auth')
+          authStore?.clearAuth()
+          authStore?.setToken('')
+          authStore?.setUser(null)
+          return {
+            token: localStorage.getItem('user_token'),
+            profile: JSON.parse(localStorage.getItem('user_profile') || '{}'),
+          }
+        })
+        assert.equal(
+          storageAfterSessionlessCleanup.token,
+          'tok-verified',
+          `${template}: sessionless clearAuth() must NEVER delete another tab's user_token`,
+        )
+        assert.equal(
+          storageAfterSessionlessCleanup.profile.email,
+          'verified@example.com',
+          `${template}: sessionless cleanup must NEVER delete or rewrite another tab's user_profile`,
+        )
+
+        // Verify anonymous guest ordering (real Vue /checkout view -> productAPI + guestOrderAPI.preview via userApi) works cleanly even while Tab 1 has no memory session and Tab 2 holds tok-verified!
+        const guestPreviewBefore = srv.recordedGuestCheckoutCalls.length
+        await spaPush(page, '/checkout')
+        await page.waitForTimeout(260)
+        await page.evaluate(() => {
+          const appEl = document.querySelector('#app') as any
+          const cartStore = appEl?.__vue_app__?.config?.globalProperties?.$pinia?._s?.get('cart')
+          cartStore?.clear?.()
+          cartStore?.addItem({
+            productId: 99,
+            skuId: 991,
+            slug: 'demo-card',
+            title: { 'zh-CN': '测试云卡', 'zh-TW': '測試雲卡', 'en-US': 'Demo Cloud Card' },
+            priceAmount: '88.00',
+            quantity: 1,
+          })
+        })
+        await page.waitForSelector('text=测试云卡')
+        await page.locator('input[type="email"]').first().fill('anon@example.com')
+        await page.waitForTimeout(450)
+        const recentGuestCheckoutCalls = srv.recordedGuestCheckoutCalls.slice(guestPreviewBefore)
+        assert.ok(
+          recentGuestCheckoutCalls.some((c) => c.pathname === '/api/v1/guest/orders/preview' && c.token === ''),
+          `${template}: anonymous guest checkout preview via userApi must succeed without borrowing another tab's token`,
+        )
+        await page.evaluate(() => {
+          const appEl = document.querySelector('#app') as any
+          appEl?.__vue_app__?.config?.globalProperties?.$pinia?._s?.get('cart')?.clear?.()
+          localStorage.removeItem('cart_items')
+        })
+        await spaPush(page, '/auth/login')
+        await page.waitForTimeout(240)
+
+        // Item 1b: Real two-tab localStorage.clear() immediately wipes Tab 1's pending 2FA login challenge!
+        await tab2.evaluate(() => {
+          localStorage.removeItem('user_token')
+          localStorage.removeItem('user_profile')
+        })
+        await page.waitForTimeout(80)
+        srv.totpChallengeEmails.add('alice@example.com')
+        await page.locator('input[type="email"]').fill('alice@example.com')
+        await page.locator('input[type="password"]').fill('Password123!')
+        await page.locator('form button[type="submit"]').click()
+        await page.locator('input[maxlength="6"]').waitFor({ state: 'visible' })
+        // Tab 2 clears storage -> real StorageEvent(key=null) clears Tab 1's old 2FA challenge immediately
+        await tab2.evaluate(() => {
+          localStorage.clear()
+          localStorage.setItem('dj-storefront-template', document.documentElement.dataset.template || '')
+        })
+        await tab2.evaluate((tpl) => {
+          localStorage.setItem('dj-storefront-template', tpl)
+          localStorage.setItem('locale', 'zh-CN')
+        }, template)
+        await page.locator('input[type="email"]').waitFor({ state: 'visible' })
+        const challengeAfterClear = await page.evaluate(() => {
+          const appEl = document.querySelector('#app') as any
+          return appEl?.__vue_app__?.config?.globalProperties?.$pinia?._s?.get('user-auth')?.challengeToken || ''
+        })
+        assert.equal(challengeAfterClear, '', `${template}: cross-tab storage clear must wipe pending 2FA challenge`)
+        srv.totpChallengeEmails.delete('alice@example.com')
+
+        // Item 1c: Delayed 2FA enable token renewal after cross-tab logout MUST NOT resurrect logged-out session!
+        srv.force401ForTokens.delete('tok-A')
+        await page.locator('input[type="email"]').fill('alice@example.com')
+        await page.locator('input[type="password"]').fill('Password123!')
+        await page.locator('form button[type="submit"]').click()
+        await page.waitForURL((url: URL) => url.pathname.startsWith('/me/'))
+        await spaPush(page, '/me/security')
+        const aliceStart2fa = page.getByRole('button', { name: /启用两步验证|啟用兩步驟驗證|Enable 2FA/i })
+        await aliceStart2fa.waitFor({ state: 'visible' })
+        await aliceStart2fa.click()
+        await page.waitForSelector('text=JBSWY3DPEHPK3PXP')
+        const holdAlice2faGate = createGate()
+        srv.setHoldEnable2faGate(holdAlice2faGate)
+        await page.locator('input[maxlength="6"]').fill('123456')
+        await page.getByRole('button', { name: /完成绑定|完成綁定|Confirm and Enable/i }).click()
+        await page.waitForTimeout(80)
+        // Tab 2 logs out while Tab 1's POST /me/2fa/enable is in flight!
+        await tab2.evaluate(() => {
+          localStorage.removeItem('user_token')
+          localStorage.removeItem('user_profile')
+        })
+        await waitForRoute(page, '/auth/login')
+        await page.waitForTimeout(250)
+        holdAlice2faGate.release()
+        await page.waitForTimeout(150)
+        srv.setHoldEnable2faGate(null)
+        assert.equal(
+          await page.evaluate(() => localStorage.getItem('user_token')),
+          null,
+          `${template}: delayed 2FA renewal after cross-tab logout must NEVER resurrect user_token`,
+        )
+        await tab2.close()
+
+        // --- Item 3: Email rebind invalidates slow pre-rebind GET /me, prevents old-email guest password resend, and links new email ---
+        await page.evaluate(() => {
+          localStorage.setItem(
+            'guest_order_auth',
+            JSON.stringify({ email: 'rebind-old@example.com', order_password: 'OldRebindPw!2026' }),
+          )
+        })
+        await spaPush(page, '/auth/login?redirect=%2Fme%2Fsecurity')
+        await page.locator('input[type="email"]').fill('rebind-old@example.com')
+        await page.locator('input[type="password"]').fill('Password123!')
+        await page.locator('form button[type="submit"]').click()
+        await waitForRoute(page, '/me/security')
+        await page.getByPlaceholder('请输入新邮箱').waitFor({ state: 'visible' })
+        await page.waitForFunction(() =>
+          JSON.parse(localStorage.getItem('user_profile') || '{}').email === 'rebind-old@example.com',
+        )
+
+        // Start a slow GET /api/v1/me BEFORE submitting email rebind
+        const slowRebindMeGate = createGate()
+        srv.slowProfileGates.set('tok-rebind', slowRebindMeGate)
+        await page.evaluate(() => {
+          const appEl = document.querySelector('#app') as any
+          const profileStore = appEl?.__vue_app__?.config?.globalProperties?.$pinia?._s?.get('user-profile')
+          profileStore?.resetUserScopedState()
+          void profileStore?.loadProfile()
+        })
+        await page.waitForTimeout(60)
+        // Re-populate profile form mode or submit changeEmail via UI/store while slow GET /me is still in flight
+        const syncCountBeforeRebind = srv.recordedSyncCalls.length
+        const rebindOk = await page.evaluate(async () => {
+          const appEl = document.querySelector('#app') as any
+          const profileStore = appEl?.__vue_app__?.config?.globalProperties?.$pinia?._s?.get('user-profile')
+          return await profileStore.changeEmail({
+            new_email: 'rebind-new@example.com',
+            old_code: '111111',
+            new_code: '222222',
+          })
+        })
+        assert.equal(rebindOk, true, `${template}: changeEmail must succeed`)
+        // Confirm the old /me request is invalidated before releasing its response.
+        const loadingClearedBeforeRelease = await page.evaluate(() => {
+          const appEl = document.querySelector('#app') as any
+          const profileStore = appEl?.__vue_app__?.config?.globalProperties?.$pinia?._s?.get('user-profile')
+          return profileStore?.loadingProfile === false && profileStore?.profile?.email === 'rebind-new@example.com'
+        })
+        assert.equal(loadingClearedBeforeRelease, true, `${template}: Item 3 changeEmail must immediately clear stale loadingProfile`)
+        slowRebindMeGate.release()
+        srv.slowProfileGates.delete('tok-rebind')
+        await page.waitForTimeout(150)
+
+        await spaPush(page, '/me/orders')
+        await page.waitForSelector('text=ORD-REBIND-NEW-GUEST')
+        assert.equal(
+          srv.recordedSyncCalls.slice(syncCountBeforeRebind).some((c) => c.body?.order_password === 'OldRebindPw!2026'),
+          false,
+          `${template}: Item 3 rebind must never send old email guest password`,
+        )
+
+        // Switch to VerifiedBuyer for Item 6 & delayed /auth/forgot tests
         await page.evaluate(() => {
           const appEl = document.querySelector('#app') as any
           const pinia = appEl?.__vue_app__?.config?.globalProperties?.$pinia
           const authStore = pinia?._s?.get('user-auth')
-          authStore?.setUser({ id: 3, email: 'verified@example.com', nickname: 'VerifiedBuyer' })
+          localStorage.setItem('user_token', 'tok-verified')
+          localStorage.setItem(
+            'user_profile',
+            JSON.stringify({ id: 3, email: 'verified@example.com', nickname: 'VerifiedBuyer' }),
+          )
           authStore?.setToken('tok-verified')
+          authStore?.setUser({ id: 3, email: 'verified@example.com', nickname: 'VerifiedBuyer' })
         })
-        await page.waitForTimeout(100)
-        const codesAfterAccountSwitch = await page.evaluate(() =>
-          Array.from(document.querySelectorAll('code'))
-            .map((el) => (el.textContent || '').trim())
-            .filter((txt) => /^RC0[1-8]-[A-H]{4}$/.test(txt)),
+
+        // --- Item 6: Logged-in User A ('verified@example.com') entering User B ('bob@example.com') on /auth/forgot MUST be blocked & MUST NOT log out User A ---
+        await spaPush(page, '/auth/forgot')
+        await page.locator('input[type="email"]').waitFor({ state: 'visible' })
+        assert.equal(
+          await page.locator('input[type="email"]').inputValue(),
+          'verified@example.com',
+          `${template}: /auth/forgot prefills current logged-in email`,
         )
-        assert.deepEqual(
-          codesAfterAccountSwitch,
-          [],
-          `${template}: switching to a different account must clear recovery codes`,
+        const forgotCallsBeforeOtherEmail = srv.recordedForgotCalls.length
+        await page.locator('input[type="email"]').fill('bob@example.com')
+        await page.locator('form input[type="text"]').last().fill('654321')
+        await page.locator('input[type="password"]').fill('OtherUserPass123!')
+        await page.locator('form button[type="submit"]').click()
+        await page.waitForTimeout(260)
+        assert.equal(
+          srv.recordedForgotCalls.length,
+          forgotCallsBeforeOtherEmail,
+          `${template}: Item 6 logged-in A submitting email B must be rejected before calling forgot-password API`,
+        )
+        assert.ok(
+          (await page.locator('body').innerText()).includes('仅可重置当前账号绑定的邮箱'),
+          `${template}: Item 6 must show current-account-email-only validation message`,
+        )
+        assert.equal(
+          await page.evaluate(() => localStorage.getItem('user_token')),
+          'tok-verified',
+          `${template}: Item 6 logged-in A must NOT be logged out when entering email B`,
         )
 
         // --- Rework 2 Item 3: Delayed /auth/forgot reset must NOT clear storage or redirect if another tab switched/logged in ---
-        // (3a) Logged-in VerifiedBuyer submits reset; another tab switches storage to tok-B-2fa-renewed while request is in-flight
-        await spaPush(page, '/auth/forgot')
-        await page.locator('input[type="email"]').waitFor({ state: 'visible' })
+        // (3a) Logged-in VerifiedBuyer submits reset for OWN email; another tab switches storage to tok-B-2fa-renewed while request is in-flight
         const forgotGateLogged = createGate()
         srv.setHoldForgotPasswordGate(forgotGateLogged)
         await page.locator('input[type="email"]').fill('verified@example.com')
@@ -1026,6 +1983,8 @@ async function run() {
         await page.evaluate(() => {
           const appEl = document.querySelector('#app') as any
           const pinia = appEl?.__vue_app__?.config?.globalProperties?.$pinia
+          localStorage.removeItem('user_token')
+          localStorage.removeItem('user_profile')
           pinia?._s?.get('user-auth')?.clearAuth()
         })
         const forgotGateAnon = createGate()
@@ -1052,6 +2011,344 @@ async function run() {
         )
         srv.setHoldForgotPasswordGate(null)
 
+        // --- Rework 5 (Dual-template REAL StorageEvent + Anonymous Recovery while Tab 2 holds B) ---
+        {
+          const forgotTab2 = await context.newPage()
+          attachDiagnostics(forgotTab2, `${template}-desktop-forgot-tab2`)
+          await forgotTab2.goto(`${srv.baseUrl}/auth/login`, { waitUntil: 'networkidle' })
+
+          srv.force401ForTokens.delete('tok-A')
+          srv.setResetSendCodeImageCaptchaEnabled(true)
+
+          const seedAliceAndFillForgotDraft = async () => {
+            const currentAliceToken = srv.getBackend().findAccountByEmail('alice@example.com')!.token
+            srv.force401ForTokens.delete(currentAliceToken)
+            await page.evaluate((tok) => {
+              const appEl = document.querySelector('#app') as any
+              const pinia = appEl?.__vue_app__?.config?.globalProperties?.$pinia
+              const authStore = pinia?._s?.get('user-auth')
+              localStorage.setItem('user_token', tok)
+              localStorage.setItem(
+                'user_profile',
+                JSON.stringify({ id: 1, email: 'alice@example.com', nickname: 'Alice-Stale' }),
+              )
+              authStore?.setToken(tok)
+              authStore?.setUser({ id: 1, email: 'alice@example.com', nickname: 'Alice-Stale' })
+            }, currentAliceToken)
+            await spaPush(page, '/')
+            await spaPush(page, '/auth/forgot?redirect=%2Fme%2Finvoices')
+            await page.locator('input[type="email"]').waitFor({ state: 'visible' })
+            await page.waitForFunction(() => {
+              const el = document.querySelector('input[type="email"]') as HTMLInputElement | null
+              return el?.value === 'alice@example.com'
+            })
+            const captchaInput = page.locator('form input[autocomplete="off"]')
+            await captchaInput.waitFor({ state: 'visible' })
+            await captchaInput.fill('ABCD')
+            const sendCountBefore = srv.recordedSendVerifyCodeCalls.length
+            await page.getByRole('button', { name: /发送验证码|發送驗證碼|Send/i }).click()
+            await page.waitForFunction(() => {
+              const btns = Array.from(document.querySelectorAll('form button[type="button"]'))
+              return btns.some((b) => /\d+\s*(?:s|秒)/i.test(b.textContent || ''))
+            })
+            assert.equal(
+              srv.recordedSendVerifyCodeCalls.length - sendCountBefore,
+              1,
+              `${template}: logged-in Alice sendVerifyCode fires once with image captcha`,
+            )
+            assert.equal(srv.recordedSendVerifyCodeCalls.at(-1)?.hasCaptchaCode, true)
+            await page.locator('form input[type="text"]').last().fill('654321')
+            await page.locator('input[type="password"]').fill('AliceDraftSecret!1')
+          }
+
+          const assertForgotFormImmediatelyCleared = async (reasonLabel: string) => {
+            await page.waitForFunction(() => {
+              const emailEl = document.querySelector('input[type="email"]') as HTMLInputElement | null
+              const pwEl = document.querySelector('input[type="password"]') as HTMLInputElement | null
+              return emailEl?.value === '' && pwEl?.value === ''
+            })
+            const state = await page.evaluate(() => {
+              const emailEl = document.querySelector('input[type="email"]') as HTMLInputElement | null
+              const captchaEl = document.querySelector('form input[autocomplete="off"]') as HTMLInputElement | null
+              const textInputs = Array.from(
+                document.querySelectorAll('form input[type="text"]'),
+              ) as HTMLInputElement[]
+              const codeEl = textInputs[textInputs.length - 1] || null
+              const pwEl = document.querySelector('input[type="password"]') as HTMLInputElement | null
+              const sendBtns = Array.from(document.querySelectorAll('form button[type="button"]'))
+              const hasCountdown = sendBtns.some((b) => /\d+\s*(?:s|秒)/i.test(b.textContent || ''))
+              const submitBtn = document.querySelector('form button[type="submit"]') as HTMLButtonElement | null
+              return {
+                email: emailEl?.value ?? 'missing',
+                captcha: captchaEl?.value ?? '',
+                code: codeEl?.value ?? 'missing',
+                password: pwEl?.value ?? 'missing',
+                hasCountdown,
+                submitDisabled: Boolean(submitBtn?.disabled),
+                submitText: (submitBtn?.textContent || '').trim(),
+              }
+            })
+            assert.equal(state.email, '', `${template} (${reasonLabel}): email must clear immediately`)
+            assert.equal(state.captcha, '', `${template} (${reasonLabel}): captcha input must clear immediately`)
+            assert.equal(state.code, '', `${template} (${reasonLabel}): verify code must clear immediately`)
+            assert.equal(state.password, '', `${template} (${reasonLabel}): new password must clear immediately`)
+            assert.equal(state.hasCountdown, false, `${template} (${reasonLabel}): countdown must clear immediately`)
+            assert.equal(state.submitDisabled, false, `${template} (${reasonLabel}): submit button must not stay busy`)
+          }
+
+          // 1a. Real two-tab logout clears all inputs, countdown & captcha and cancels pending 200ms debounced submit
+          await seedAliceAndFillForgotDraft()
+          const forgotBeforeLogout = srv.recordedForgotCalls.length
+          await page.locator('form button[type="submit"]').click() // schedules 200ms debounced reset
+          await forgotTab2.evaluate(() => {
+            localStorage.removeItem('user_token')
+            localStorage.removeItem('user_profile')
+          })
+          await assertForgotFormImmediatelyCleared('cross-tab logout')
+          await page.waitForTimeout(280)
+          assert.equal(
+            srv.recordedForgotCalls.length,
+            forgotBeforeLogout,
+            `${template}: cross-tab logout must cancel pending debounced reset without auto-submitting`,
+          )
+
+          // 1b. Real two-tab localStorage.clear() (StorageEvent key=null) clears all state and cancels pending debounced submit
+          await seedAliceAndFillForgotDraft()
+          const forgotBeforeClear = srv.recordedForgotCalls.length
+          await page.locator('form button[type="submit"]').click()
+          await forgotTab2.evaluate((tpl) => {
+            localStorage.clear()
+            localStorage.setItem('dj-storefront-template', tpl)
+            localStorage.setItem('locale', 'zh-CN')
+          }, template)
+          await assertForgotFormImmediatelyCleared('cross-tab storage.clear')
+          await page.waitForTimeout(280)
+          assert.equal(
+            srv.recordedForgotCalls.length,
+            forgotBeforeClear,
+            `${template}: cross-tab storage.clear() must cancel pending debounced reset without auto-submitting`,
+          )
+
+          // 1c. Real two-tab account switch (Alice -> VerifiedBuyer) while Alice's reset request is IN-FLIGHT
+          await seedAliceAndFillForgotDraft()
+          const switchInFlightGate = createGate()
+          srv.setHoldForgotPasswordGate(switchInFlightGate)
+          const forgotBeforeInFlight = srv.recordedForgotCalls.length
+          await page.locator('form button[type="submit"]').click()
+          await page.waitForTimeout(260) // request is now genuinely in-flight on server
+          assert.equal(srv.recordedForgotCalls.length, forgotBeforeInFlight + 1)
+
+          await forgotTab2.evaluate(() => {
+            const appEl = document.querySelector('#app') as any
+            appEl?.__vue_app__?.config?.globalProperties?.$pinia?._s?.get('user-auth')?.clearAuth()
+          })
+          await spaPush(forgotTab2, '/auth/login')
+          await forgotTab2.locator('input[type="email"]').fill('verified@example.com')
+          await forgotTab2.locator('input[type="password"]').fill('Password123!')
+          await forgotTab2.locator('form button[type="submit"]').click()
+          await waitForRoute(forgotTab2, '/me/orders')
+
+          // Tab 1 receives REAL cross-tab StorageEvent from Tab 2's login -> immediately clears form & resets busy button BEFORE gate releases!
+          await assertForgotFormImmediatelyCleared('cross-tab switch to VerifiedBuyer')
+          switchInFlightGate.release()
+          srv.setHoldForgotPasswordGate(null)
+          await page.waitForTimeout(150)
+          assert.equal(
+            await page.evaluate(() => localStorage.getItem('user_token')),
+            'tok-verified',
+            `${template}: stale in-flight Alice reset must NEVER clear Tab 2's tok-verified`,
+          )
+          assert.ok(page.url().includes('/auth/forgot'), `${template}: stale in-flight Alice reset must NEVER redirect`)
+
+          // 2. Tab 2 holds VerifiedBuyer ('tok-verified') in shared localStorage while Tab 1 has NO in-memory login:
+          //    Alice starts from Tab 1's /auth/login?redirect=%2Fme%2Finvoices -> clicks 忘记密码 -> sends code once -> resets once -> lands on /auth/login?redirect=%2Fme%2Finvoices without borrowing/clearing/overwriting VerifiedBuyer!
+          srv.setResetSendCodeImageCaptchaEnabled(false)
+          await spaPush(page, '/auth/login?redirect=%2Fme%2Finvoices')
+          await page.waitForTimeout(120)
+          const baselineBeforeAnonForgot = await page.evaluate(() => {
+            const appEl = document.querySelector('#app') as any
+            const authStore = appEl?.__vue_app__?.config?.globalProperties?.$pinia?._s?.get('user-auth')
+            return {
+              piniaToken: authStore?.token || '',
+              isAuthenticated: Boolean(authStore?.isAuthenticated),
+              storageToken: localStorage.getItem('user_token'),
+              storageEmail: JSON.parse(localStorage.getItem('user_profile') || '{}').email || '',
+            }
+          })
+          assert.equal(baselineBeforeAnonForgot.piniaToken, '', `${template}: Tab 1 has no in-memory token`)
+          assert.equal(baselineBeforeAnonForgot.isAuthenticated, false, `${template}: Tab 1 is unauthenticated`)
+          assert.equal(baselineBeforeAnonForgot.storageToken, 'tok-verified', `${template}: shared storage holds Tab 2 token`)
+          assert.equal(baselineBeforeAnonForgot.storageEmail, 'verified@example.com', `${template}: shared storage holds Tab 2 profile`)
+
+          await page.getByRole('link', { name: /忘记密码|忘記密碼|Forgot password/i }).click()
+          await waitForRoute(page, '/auth/forgot', '/me/invoices')
+          const anonSendCodeBtn = page.getByRole('button', { name: /发送验证码|發送驗證碼|Send/i })
+          await anonSendCodeBtn.waitFor({ state: 'visible' })
+          assert.equal(
+            await page.locator('form input[type="email"]').inputValue(),
+            '',
+            `${template}: anonymous Tab 1 on /auth/forgot must not prefill Tab 2 email`,
+          )
+
+          const anonSendBefore = srv.recordedSendVerifyCodeCalls.length
+          const anonForgotBefore = srv.recordedForgotCalls.length
+          await page.locator('form input[type="email"]').fill('alice@example.com')
+          await anonSendCodeBtn.click()
+          await page.waitForFunction(() => {
+            const btns = Array.from(document.querySelectorAll('form button[type="button"]'))
+            return btns.some((b) => /\d+\s*(?:s|秒)/i.test(b.textContent || ''))
+          })
+          assert.equal(
+            srv.recordedSendVerifyCodeCalls.length - anonSendBefore,
+            1,
+            `${template}: anonymous recovery while Tab 2 logged in must send verify code once`,
+          )
+          assert.deepEqual(
+            {
+              email: srv.recordedSendVerifyCodeCalls.at(-1)?.email,
+              purpose: srv.recordedSendVerifyCodeCalls.at(-1)?.purpose,
+              token: srv.recordedSendVerifyCodeCalls.at(-1)?.token,
+            },
+            { email: 'alice@example.com', purpose: 'reset', token: '' },
+            `${template}: send-verify-code must NOT borrow Tab 2 token`,
+          )
+
+          await page.locator('form input[type="text"]').last().fill('246810')
+          await page.locator('input[type="password"]').fill('AliceRecovered!2026')
+          await page.locator('form button[type="submit"]').click()
+          await waitForRoute(page, '/auth/login')
+          await page.waitForTimeout(480)
+
+          assert.equal(
+            srv.recordedForgotCalls.length - anonForgotBefore,
+            1,
+            `${template}: anonymous recovery while Tab 2 logged in must send forgot-password once`,
+          )
+          assert.deepEqual(
+            srv.recordedForgotCalls.at(-1),
+            { email: 'alice@example.com', token: '' },
+            `${template}: forgot-password must NOT borrow Tab 2 token`,
+          )
+          assert.ok(
+            page.url().includes('redirect=%2Fme%2Finvoices') || page.url().includes('redirect=/me/invoices'),
+            `${template}: post-reset /auth/login must preserve redirect=/me/invoices (got ${page.url()})`,
+          )
+          const storageAfterAnonForgot = await page.evaluate(() => ({
+            token: localStorage.getItem('user_token'),
+            profile: JSON.parse(localStorage.getItem('user_profile') || '{}'),
+          }))
+          assert.equal(
+            storageAfterAnonForgot.token,
+            'tok-verified',
+            `${template}: anonymous recovery must NEVER clear or overwrite Tab 2 user_token`,
+          )
+          assert.equal(
+            storageAfterAnonForgot.profile.email,
+            'verified@example.com',
+            `${template}: anonymous recovery must NEVER clear or overwrite Tab 2 user_profile`,
+          )
+          await snap(page, `rework5-${template}-desktop-anon-forgot-with-other-tab-session.png`)
+
+          // 2b. Mid-submit change while Tab 1 started anonymous with Tab 2 holding 'tok-verified':
+          //     Tab 2 switches storage during in-flight reset -> Tab 1 clears form immediately and never redirects or touches new session!
+          await page.getByRole('link', { name: /忘记密码|忘記密碼|Forgot password/i }).click()
+          await waitForRoute(page, '/auth/forgot', '/me/invoices')
+          await page.getByRole('button', { name: /发送验证码|發送驗證碼|Send/i }).waitFor({ state: 'visible' })
+          const anonMidSubmitGate = createGate()
+          srv.setHoldForgotPasswordGate(anonMidSubmitGate)
+          await page.locator('form input[type="email"]').fill('alice@example.com')
+          await page.locator('form input[type="text"]').last().fill('556677')
+          await page.locator('input[type="password"]').fill('AliceMidSubmit!2026')
+          await page.locator('form button[type="submit"]').click()
+          await page.waitForTimeout(260)
+          await forgotTab2.evaluate(() => {
+            localStorage.setItem('user_token', 'tok-B-2fa-renewed')
+            localStorage.setItem(
+              'user_profile',
+              JSON.stringify({ id: 2, email: 'bob@example.com', nickname: 'Bob-Current' }),
+            )
+          })
+          await assertForgotFormImmediatelyCleared('anon mid-submit cross-tab switch')
+          anonMidSubmitGate.release()
+          srv.setHoldForgotPasswordGate(null)
+          await page.waitForTimeout(150)
+          assert.equal(await page.evaluate(() => localStorage.getItem('user_token')), 'tok-B-2fa-renewed')
+          assert.ok(
+            page.url().includes('/auth/forgot'),
+            `${template}: mid-submit storage change during anonymous recovery must block redirect`,
+          )
+
+          await forgotTab2.close()
+        }
+
+        // --- Item 7: Classic & Vault Login -> Forgot Password -> Post-reset Login preserves safe redirect=/me/invoices, rejects loops & external URLs, plus Register redirect ---
+        await page.evaluate(() => {
+          const appEl = document.querySelector('#app') as any
+          const pinia = appEl?.__vue_app__?.config?.globalProperties?.$pinia
+          localStorage.removeItem('user_token')
+          localStorage.removeItem('user_profile')
+          pinia?._s?.get('user-auth')?.clearAuth()
+        })
+
+        // Unsafe external & auth-loop redirects stripped on Login -> Forgot link
+        await spaPush(page, '/auth/login?redirect=https%3A%2F%2Fevil.example%2Fphish')
+        const forgotLinkExternalHref = await page
+          .getByRole('link', { name: /忘记密码|忘記密碼|Forgot password/i })
+          .getAttribute('href')
+        assert.equal(
+          (forgotLinkExternalHref || '').includes('evil.example'),
+          false,
+          `${template}: Item 7 Login -> Forgot link must strip external redirect`,
+        )
+        await spaPush(page, '/auth/login?redirect=%2Fauth%2Flogin')
+        const forgotLinkLoopHref = await page
+          .getByRole('link', { name: /忘记密码|忘記密碼|Forgot password/i })
+          .getAttribute('href')
+        assert.equal(
+          (forgotLinkLoopHref || '').includes('redirect='),
+          false,
+          `${template}: Item 7 Login -> Forgot link must strip /auth/* loop redirect`,
+        )
+
+        // Safe internal redirect=/me/invoices preserved across Login -> Forgot -> Reset -> Login -> /me/invoices
+        await spaPush(page, '/auth/login?redirect=%2Fme%2Finvoices')
+        await page.getByRole('link', { name: /忘记密码|忘記密碼|Forgot password/i }).click()
+        await waitForRoute(page, '/auth/forgot', '/me/invoices')
+        await page.waitForTimeout(250)
+        await page.locator('input[type="email"]').fill('bob@example.com')
+        await page.locator('form input[type="text"]').last().fill('778899')
+        await page.locator('input[type="password"]').fill('ResetPass789!')
+        await page.locator('form button[type="submit"]').click()
+        await waitForRoute(page, '/auth/login')
+        await page.waitForTimeout(250)
+        assert.ok(
+          page.url().includes('redirect=%2Fme%2Finvoices') || page.url().includes('redirect=/me/invoices'),
+          `${template}: Item 7 post-reset login URL must preserve redirect=/me/invoices (got ${page.url()})`,
+        )
+        await page.locator('input[type="email"]').fill('bob@example.com')
+        await page.locator('input[type="password"]').fill('ResetPass789!')
+        await page.locator('form button[type="submit"]').click()
+        await waitForRoute(page, '/me/invoices')
+
+        // Login -> Register -> /me/invoices flow
+        await page.evaluate(() => {
+          const appEl = document.querySelector('#app') as any
+          const pinia = appEl?.__vue_app__?.config?.globalProperties?.$pinia
+          localStorage.removeItem('user_token')
+          localStorage.removeItem('user_profile')
+          pinia?._s?.get('user-auth')?.clearAuth()
+        })
+        await spaPush(page, '/auth/login?redirect=%2Fme%2Finvoices')
+        await page.getByRole('link', { name: /没有账号|沒有帳號|Don't have an account|Create|注册|註冊/i }).click()
+        await waitForRoute(page, '/auth/register', '/me/invoices')
+        await page.waitForTimeout(250)
+        await page.locator('input[type="email"]').fill(`reg-${template}@example.com`)
+        await page.locator('input[type="password"]').fill('RegPass123!')
+        await page.locator('form input[type="text"]').last().fill('334455')
+        await page.locator('form input[type="checkbox"]').check()
+        await page.locator('form button[type="submit"]').click()
+        await waitForRoute(page, '/me/invoices')
+
         // --- Item 7: Telegram OIDC safe redirect (/me/invoices preserved, callback loop rejected) ---
         const oidcCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
         const oidcPage = await oidcCtx.newPage()
@@ -1066,7 +2363,7 @@ async function run() {
 
         await oidcPage.goto(`${srv.baseUrl}/auth/login?redirect=%2Fme%2Finvoices`, { waitUntil: 'networkidle' })
         await oidcPage.getByRole('button', { name: /Log in with Telegram|使用 Telegram 登录|使用 Telegram 登入/i }).click()
-        await oidcPage.waitForURL('**/me/invoices')
+        await waitForRoute(oidcPage, '/me/invoices')
 
         await oidcPage.evaluate(() => {
           localStorage.removeItem('user_token')
@@ -1076,7 +2373,7 @@ async function run() {
         await oidcPage.goto(`${srv.baseUrl}/auth/telegram/callback?code=syn_code&state=syn_state`, {
           waitUntil: 'networkidle',
         })
-        await oidcPage.waitForURL('**/me/orders')
+        await waitForRoute(oidcPage, '/me/orders')
         await oidcCtx.close()
 
         await context.close()
@@ -1182,14 +2479,14 @@ async function run() {
 
         // Test clicking "通过邮箱重置密码" in logged-in state -> opens /auth/forgot (no dead-link redirect!) and returns without forcing password change
         await syncNotice.getByRole('link', { name: '通过邮箱重置密码' }).click()
-        await page.waitForURL('**/auth/forgot**')
+        await waitForRoute(page, '/auth/forgot')
         assert.equal(
           await page.locator('input[type="email"]').inputValue(),
           'legacy@example.com',
           `${template}-mobile: /auth/forgot prefills logged-in email`,
         )
         await page.getByRole('link', { name: '返回个人中心' }).click()
-        await page.waitForURL('**/me/invoices')
+        await waitForRoute(page, '/me/invoices')
         assert.equal(
           await page.evaluate(() => localStorage.getItem('user_token')),
           'tok-legacy',
@@ -1240,7 +2537,7 @@ async function run() {
 
         // Switch in-SPA to Overview (/me) WHILE levelsGate is STILL unresolved (Overview initialize() still waiting on member-levels!)
         await page.getByRole('button', { name: /账户概览|概览/ }).first().click()
-        await page.waitForURL('**/me')
+        await waitForRoute(page, '/me')
         await page.waitForSelector('text=ORD-LATE-PAID-GUEST')
 
         // Directly assert Overview orders StatCard numeric value === "2" while member-levels is STILL pending!
@@ -1283,6 +2580,88 @@ async function run() {
         )
         await snap(page, `rework1-${template}-mobile-zhtw-no-email-verify.png`)
 
+        // Trilingual (zh-TW & en-US) mobile check for Item 6 (currentAccountEmailOnly) & Item 7 (Login -> Forgot -> Reset -> Login -> /me/invoices)
+        srv.setEmailVerificationEnabled(true)
+        await page.goto(`${srv.baseUrl}/auth/forgot`, { waitUntil: 'networkidle' })
+        await page.locator('input[type="email"]').fill('other-person@example.com')
+        await page.locator('form input[type="text"]').last().fill('123456')
+        await page.locator('input[type="password"]').fill('OtherPass123!')
+        await page.locator('form button[type="submit"]').click()
+        await page.waitForTimeout(260)
+        assert.ok(
+          (await page.locator('body').innerText()).includes('僅可重設目前帳號綁定的信箱'),
+          `${template}-mobile zh-TW: Item 6 currentAccountEmailOnly shown in zh-TW`,
+        )
+        assert.equal(await page.evaluate(() => localStorage.getItem('user_token')), 'tok-legacy')
+
+        // Mobile (390×844) check: Tab 1 evicted to anonymous while shared localStorage still holds Tab 2 ('tok-legacy'),
+        // User A clicks Forgot password from /auth/login?redirect=%2Fme%2Finvoices -> send code once -> reset once -> back to /auth/login?redirect=%2Fme%2Finvoices preserving tok-legacy!
+        await page.evaluate(() => {
+          const appEl = document.querySelector('#app') as any
+          const authStore = appEl?.__vue_app__?.config?.globalProperties?.$pinia?._s?.get('user-auth')
+          localStorage.setItem('locale', 'zh-CN')
+          localStorage.setItem('user_token', 'tok-legacy')
+          localStorage.setItem(
+            'user_profile',
+            JSON.stringify({ id: 5, email: 'legacy@example.com', nickname: 'LegacyMember' }),
+          )
+          authStore?.evictInMemorySession({ redirectToLogin: false })
+        })
+        await spaPush(page, '/auth/login?redirect=%2Fme%2Finvoices')
+        await page.getByRole('link', { name: /忘记密码|忘記密碼|Forgot password/i }).click()
+        await waitForRoute(page, '/auth/forgot', '/me/invoices')
+        const mobileSendCodeBtn = page.getByRole('button', { name: /发送验证码|發送驗證碼|Send/i })
+        await mobileSendCodeBtn.waitFor({ state: 'visible' })
+        const mobileSendBefore = srv.recordedSendVerifyCodeCalls.length
+        const mobileForgotBefore = srv.recordedForgotCalls.length
+        await page.locator('form input[type="email"]').fill('mobile-recover@example.com')
+        await mobileSendCodeBtn.click()
+        await page.waitForFunction(() => {
+          const btns = Array.from(document.querySelectorAll('form button[type="button"]'))
+          return btns.some((b) => /\d+\s*(?:s|秒)/i.test(b.textContent || ''))
+        })
+        assert.equal(srv.recordedSendVerifyCodeCalls.length - mobileSendBefore, 1)
+        assert.equal(srv.recordedSendVerifyCodeCalls.at(-1)?.token, '')
+        await page.locator('form input[type="text"]').last().fill('135790')
+        await page.locator('input[type="password"]').fill('MobileRecover!2026')
+        await page.locator('form button[type="submit"]').click()
+        await waitForRoute(page, '/auth/login')
+        await page.waitForTimeout(480)
+        assert.equal(srv.recordedForgotCalls.length - mobileForgotBefore, 1)
+        assert.equal(srv.recordedForgotCalls.at(-1)?.token, '')
+        assert.ok(
+          page.url().includes('redirect=%2Fme%2Finvoices') || page.url().includes('redirect=/me/invoices'),
+          `${template}-mobile: post-reset login must preserve redirect=/me/invoices`,
+        )
+        assert.equal(await page.evaluate(() => localStorage.getItem('user_token')), 'tok-legacy')
+        assert.equal(
+          await page.evaluate(() => JSON.parse(localStorage.getItem('user_profile') || '{}').email),
+          'legacy@example.com',
+        )
+        await snap(page, `rework5-${template}-mobile-anon-forgot-with-other-tab-session.png`)
+
+        // Switch mobile to en-US, log out, and run Login -> Forgot -> Reset -> Login -> /me/invoices
+        await page.evaluate(() => {
+          localStorage.setItem('locale', 'en-US')
+          localStorage.removeItem('user_token')
+          localStorage.removeItem('user_profile')
+        })
+        await page.goto(`${srv.baseUrl}/auth/login?redirect=%2Fme%2Finvoices`, { waitUntil: 'networkidle' })
+        await page.getByRole('link', { name: 'Forgot password?' }).click()
+        await waitForRoute(page, '/auth/forgot', '/me/invoices')
+        await page.waitForTimeout(250)
+        await page.locator('input[type="email"]').fill('legacy@example.com')
+        await page.locator('form input[type="text"]').last().fill('654321')
+        await page.locator('input[type="password"]').fill('NewEnPass123!')
+        await page.locator('form button[type="submit"]').click()
+        await waitForRoute(page, '/auth/login')
+        await page.waitForTimeout(250)
+        await snap(page, `rework3-${template}-mobile-en-post-reset-login.png`)
+        await page.locator('input[type="email"]').fill('legacy@example.com')
+        await page.locator('input[type="password"]').fill('NewEnPass123!')
+        await page.locator('form button[type="submit"]').click()
+        await waitForRoute(page, '/me/invoices')
+
         await context.close()
       }
     }
@@ -1300,6 +2679,7 @@ async function run() {
       JSON.stringify(
         {
           ok: true,
+          port: srv.port,
           jsErrorCount: jsErrors.length,
           consoleErrorCount: consoleErrors.length,
           screenshotCount: screenshots.length,
@@ -1316,6 +2696,7 @@ async function run() {
 }
 
 run().catch((err) => {
-  console.error('Synthetic browser verification failed:', redactSensitiveLog(err))
+  const loc = String(err?.stack || '').match(/verifyGuestOrderSyncBrowser\.ts:\d+:\d+/)?.[0] || 'unknown-line'
+  console.error(`Synthetic browser verification failed at ${loc}:`, redactSensitiveLog(err))
   process.exit(1)
 })

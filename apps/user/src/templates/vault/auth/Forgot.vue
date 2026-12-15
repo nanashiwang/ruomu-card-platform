@@ -22,7 +22,7 @@
           </AlertDescription>
         </Alert>
 
-        <form v-else class="grid gap-[18px]" @submit.prevent="handleReset">
+        <form v-else :key="formResetKey" class="grid gap-[18px]" @submit.prevent="handleReset">
           <!-- 邮箱 -->
           <div>
             <label class="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
@@ -76,9 +76,9 @@
             <AlertDescription>{{ error }}</AlertDescription>
           </Alert>
 
-          <Button type="submit" :disabled="userAuthStore.loading" class="h-11 w-full rounded-full font-bold">
-            <RotateCw v-if="!userAuthStore.loading" class="h-4 w-4" />
-            {{ userAuthStore.loading ? t('auth.forgot.submitting') : t('auth.forgot.submit') }}
+          <Button type="submit" :disabled="submitting" class="h-11 w-full rounded-full font-bold">
+            <RotateCw v-if="!submitting" class="h-4 w-4" />
+            {{ submitting ? t('auth.forgot.submitting') : t('auth.forgot.submit') }}
           </Button>
         </form>
       </Card>
@@ -105,9 +105,9 @@ import { useForgot } from '../../../composables/useForgot'
 const { t } = useI18n()
 
 const {
-  userAuthStore, brandSiteName, emailVerificationEnabled, backRoute, backLabel,
-  email, code, newPassword, error, sending, countdown,
-  captchaPayload, turnstileToken, imageCaptchaRef, turnstileRef,
+  brandSiteName, emailVerificationEnabled, backRoute, backLabel,
+  email, code, newPassword, error, sending, submitting, countdown,
+  captchaPayload, turnstileToken, formResetKey, imageCaptchaRef, turnstileRef,
   captchaProvider, sendCodeCaptchaEnabled, turnstileSiteKey,
   handleCaptchaConfigStale, handleSendCode, handleReset,
 } = useForgot()

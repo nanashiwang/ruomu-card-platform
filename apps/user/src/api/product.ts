@@ -1,8 +1,8 @@
-import { api, userApi } from './client'
+import { api, hasConsistentAuthenticatedSession, userApi } from './client'
 
 export const productAPI = {
-    list: (params?: any) => localStorage.getItem('user_token') ? userApi.get('/products', { params }) : api.get('/public/products', { params }),
-    detail: (slug: string) => localStorage.getItem('user_token') ? userApi.get(`/products/${slug}`) : api.get(`/public/products/${slug}`),
+    list: (params?: any) => hasConsistentAuthenticatedSession() ? userApi.get('/products', { params }) : api.get('/public/products', { params }),
+    detail: (slug: string) => hasConsistentAuthenticatedSession() ? userApi.get(`/products/${slug}`) : api.get(`/public/products/${slug}`),
 }
 
 export const postAPI = {

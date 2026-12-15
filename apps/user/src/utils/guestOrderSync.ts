@@ -96,6 +96,46 @@ export const resolveTelegramOidcCallbackTarget = (
   return resolveSafeAuthRedirect(savedRaw, '/me/orders')
 }
 
+/**
+ * 构造登录/注册/忘记密码之间跳转的目标路由，仅携带通过白名单校验的安全站内 redirect，剔除登录循环与外链。
+ */
+export const resolveAuthSubRouteWithRedirect = <
+  TPath extends '/auth/login' | '/auth/register' | '/auth/forgot',
+>(
+  targetPath: TPath,
+  rawRedirect: unknown,
+  extraQuery?: Record<string, string>,
+): string | { path: TPath; query: Record<string, string> } => {
+  const safeRedirect =
+    typeof rawRedirect === 'string' && rawRedirect.trim() !== ''
+      ? resolveSafeAuthRedirect(rawRedirect, '')
+      : ''
+  const query: Record<string, string> = { ...(extraQuery || {}) }
+  if (safeRedirect) {
+    query.redirect = safeRedirect
+  }
+  return Object.keys(query).length > 0 ? { path: targetPath, query } : targetPath
+}
+
+/**
+ * 校验找回密码目标邮箱是否符合当前会话边界：
+ * - 未登录会话：允许任意非空输入邮箱；
+ * - 已登录会话：严格限定为当前登录账号已绑定的真实邮箱（拒绝其他账号邮箱与 .local 占位邮箱），防止已登录 A 重置 B 后误将 A 登出。
+ */
+export const isForgotEmailAllowedForSession = (
+  snapshot: ForgotSessionSnapshot,
+  submittedEmail: unknown,
+  resolvedAuthenticatedEmail?: unknown,
+): boolean => {
+  const target = normalizeAccountEmail(submittedEmail)
+  if (!target) return false
+  if (!snapshot.wasAuthenticated) return snapshot.consistentAtStart
+  if (!snapshot.consistentAtStart) return false
+  const boundEmail = normalizeAccountEmail(resolvedAuthenticatedEmail ?? snapshot.piniaEmail)
+  if (!boundEmail || boundEmail.endsWith('.local')) return false
+  return target === boundEmail
+}
+
 /** 校验 Pinia 内存 token 与 localStorage token（及可选预期 token）均非空且完全一致。 */
 export const isAuthTokenConsistent = (
   piniaToken: unknown,
@@ -146,14 +186,177 @@ export const shouldClearSessionOnUnauthorized = (options: {
   isAuthPath: boolean
   requestToken: string
   currentStorageToken: string | null
+  currentPiniaToken?: string | null
 }): boolean => {
   if (!options.injectAuth || options.isAuthPath) return false
   const reqToken = (options.requestToken || '').trim()
-  const currentToken = (options.currentStorageToken || '').trim()
-  if (reqToken === '') {
-    return currentToken === ''
+  if (reqToken === '') return false
+  const currentStorage = (options.currentStorageToken || '').trim()
+  if (!currentStorage || currentStorage !== reqToken) return false
+  if (options.currentPiniaToken !== undefined && options.currentPiniaToken !== null) {
+    const currentPinia = String(options.currentPiniaToken).trim()
+    if (!currentPinia || currentPinia !== reqToken) return false
   }
-  return currentToken !== '' && currentToken === reqToken
+  return true
+}
+
+/**
+ * 校验本标签页执行 clearAuth / clearSessionAuth 时是否允许移除共享 localStorage 中的登录态：
+ * - 当前页内存无会话（piniaToken 为空）或与共享 storage 不一致时，一律禁止删除或改写其他标签页的共享数据；
+ * - 仅当本页内存 token 非空、与共享 user_token 完全一致（及可选 expectedToken 一致）且资料未串号时返回 true。
+ */
+export const shouldClearSharedAuthStorage = (options: {
+  piniaToken: unknown
+  piniaUser: unknown
+  storageToken: unknown
+  storageProfile: unknown
+  expectedToken?: string
+}): boolean => {
+  const cleanPinia = typeof options.piniaToken === 'string' ? options.piniaToken.trim() : ''
+  const cleanStorage = typeof options.storageToken === 'string' ? options.storageToken.trim() : ''
+  if (!cleanPinia || !cleanStorage || cleanPinia !== cleanStorage) {
+    return false
+  }
+  if (options.expectedToken !== undefined && cleanPinia !== String(options.expectedToken).trim()) {
+    return false
+  }
+  return isStoredProfileConsistentWithUser(options.piniaUser, options.storageProfile)
+}
+
+export const isPublicOrAuthUserApiPath = (path: string): boolean => {
+  const trimmed = typeof path === 'string' ? path.trim() : ''
+  return /^\/auth(?:\/|$|\?)/.test(trimmed) || /^\/guest(?:\/|$|\?)/.test(trimmed)
+}
+
+export interface UserApiPreRequestCheckInput {
+  injectAuth: boolean
+  path: string
+  explicitToken?: string
+  piniaToken?: string | null
+  piniaUser?: unknown
+  storageToken: string | null
+  storageProfile?: string | null
+  hasPiniaGuard: boolean
+}
+
+export interface UserApiPreRequestDecision {
+  allow: boolean
+  requestToken: string
+  evictInMemory: boolean
+}
+
+/**
+ * userApi 发送请求前的统一会话一致性判定：
+ * - 匿名/认证(/auth/*)/访客(/guest/*)接口不注入用户令牌、不因跨页令牌失配阻断；
+ * - 受保护用户接口要求当前页 Pinia 会话与共享 localStorage 令牌及资料一致，绝不借用另一标签的令牌发送请求；
+ * - 一旦检测到本页仍持旧内存会话而共享 storage 已退出或切号，立即指示本页退出内存登录（不动 localStorage）。
+ */
+export const evaluateUserApiPreRequest = (input: UserApiPreRequestCheckInput): UserApiPreRequestDecision => {
+  if (!input.injectAuth || isPublicOrAuthUserApiPath(input.path)) {
+    return { allow: true, requestToken: '', evictInMemory: false }
+  }
+  const storageToken = typeof input.storageToken === 'string' ? input.storageToken.trim() : ''
+  const hasExplicit = typeof input.explicitToken === 'string'
+  const explicitToken = hasExplicit ? input.explicitToken!.trim() : ''
+
+  if (input.hasPiniaGuard) {
+    const piniaToken = typeof input.piniaToken === 'string' ? input.piniaToken.trim() : ''
+    const profileOk = isStoredProfileConsistentWithUser(input.piniaUser, input.storageProfile)
+    if (piniaToken !== '' && (!storageToken || storageToken !== piniaToken || !profileOk)) {
+      return { allow: false, requestToken: '', evictInMemory: true }
+    }
+    if (!piniaToken || !storageToken || piniaToken !== storageToken || !profileOk) {
+      return { allow: false, requestToken: '', evictInMemory: false }
+    }
+    if (hasExplicit && (!explicitToken || explicitToken !== piniaToken)) {
+      return { allow: false, requestToken: '', evictInMemory: false }
+    }
+    return { allow: true, requestToken: piniaToken, evictInMemory: false }
+  }
+
+  const candidate = hasExplicit ? explicitToken : storageToken
+  if (!candidate || !storageToken || candidate !== storageToken) {
+    return { allow: false, requestToken: '', evictInMemory: false }
+  }
+  return { allow: true, requestToken: candidate, evictInMemory: false }
+}
+
+export interface UserApiPostResponseCheckInput {
+  injectAuth: boolean
+  path: string
+  requestToken: string
+  isUnauthorized: boolean
+  piniaToken?: string | null
+  piniaUser?: unknown
+  storageToken: string | null
+  storageProfile?: string | null
+  hasPiniaGuard: boolean
+}
+
+export interface UserApiPostResponseDecision {
+  accept: boolean
+  clearUnauthorizedSession: boolean
+  evictInMemory: boolean
+}
+
+/**
+ * userApi 收到响应后的统一会话边界核验：
+ * - 迟到的旧会话 401 不得清除新会话，仅在发起令牌仍同时匹配当前页 Pinia 与共享 storage 时清理；
+ * - 迟到的旧会话成功或错误响应一律丢弃，不得落入已切换/已退出的会话。
+ */
+export const evaluateUserApiPostResponse = (input: UserApiPostResponseCheckInput): UserApiPostResponseDecision => {
+  if (!input.injectAuth || isPublicOrAuthUserApiPath(input.path)) {
+    return { accept: true, clearUnauthorizedSession: false, evictInMemory: false }
+  }
+  const reqToken = typeof input.requestToken === 'string' ? input.requestToken.trim() : ''
+  const storageToken = typeof input.storageToken === 'string' ? input.storageToken.trim() : ''
+  const piniaToken = input.hasPiniaGuard
+    ? typeof input.piniaToken === 'string'
+      ? input.piniaToken.trim()
+      : ''
+    : undefined
+  const profileOk = input.hasPiniaGuard
+    ? isStoredProfileConsistentWithUser(input.piniaUser, input.storageProfile)
+    : true
+  const piniaMismatchesStorage = Boolean(
+    input.hasPiniaGuard && piniaToken && (!storageToken || storageToken !== piniaToken || !profileOk),
+  )
+
+  if (input.isUnauthorized) {
+    const shouldClear =
+      profileOk &&
+      shouldClearSessionOnUnauthorized({
+        injectAuth: input.injectAuth,
+        isAuthPath: false,
+        requestToken: reqToken,
+        currentStorageToken: input.storageToken,
+        currentPiniaToken: piniaToken,
+      })
+    return {
+      accept: false,
+      clearUnauthorizedSession: shouldClear,
+      evictInMemory: !shouldClear && piniaMismatchesStorage,
+    }
+  }
+
+  const stillCurrent =
+    reqToken !== '' &&
+    storageToken === reqToken &&
+    (!input.hasPiniaGuard || (piniaToken === reqToken && profileOk))
+
+  if (!stillCurrent) {
+    return {
+      accept: false,
+      clearUnauthorizedSession: false,
+      evictInMemory: piniaMismatchesStorage,
+    }
+  }
+
+  return {
+    accept: true,
+    clearUnauthorizedSession: false,
+    evictInMemory: false,
+  }
 }
 
 export interface ForgotSessionState {
@@ -202,8 +405,11 @@ const parseForgotStoredProfileIdentity = (raw: unknown): ForgotStoredProfileIden
 }
 
 /**
- * 找回密码提交前捕获调用时 Pinia 会话与共享 localStorage 快照。
- * 同时覆盖已登录发起重置与未登录发起重置两类基线。
+ * 找回密码提交前捕获调用时 Pinia 会话与共享 localStorage 快照：
+ * - 已登录标签页（piniaToken 非空）：要求共享 user_token 与本页一致且 user_profile 未串号/损坏；
+ * - 未登录标签页（piniaToken 为空）：既允许浏览器完全无登录态，也允许另一标签页持有有效会话 B（本页无内存登录）
+ *   时由本页明确发起匿名找回 A（请求走 /auth/* 匿名通道，绝不借用或清除 B 的令牌与资料）；
+ *   若无 user_token 却残留孤立 user_profile 或格式损坏，则视为不一致。
  */
 export const captureForgotSessionSnapshot = (state: ForgotSessionState): ForgotSessionSnapshot => {
   const piniaToken = typeof state.piniaToken === 'string' ? state.piniaToken.trim() : ''
@@ -216,7 +422,9 @@ export const captureForgotSessionSnapshot = (state: ForgotSessionState): ForgotS
     ? storageToken === piniaToken &&
       !storedProfile.malformed &&
       isStoredProfileConsistentWithUser(state.piniaUser, state.storageProfile)
-    : storageToken === '' && !storedProfile.present && piniaAccountKey === '' && piniaEmail === ''
+    : piniaAccountKey === '' &&
+      piniaEmail === '' &&
+      (storageToken === '' ? !storedProfile.present : !storedProfile.malformed)
 
   return {
     wasAuthenticated,
@@ -230,9 +438,10 @@ export const captureForgotSessionSnapshot = (state: ForgotSessionState): ForgotS
 }
 
 /**
- * 校验找回密码异步请求返回时是否仍处于提交时的同一会话且组件未卸载：
+ * 校验找回密码异步请求返回时是否仍处于提交时的同一会话基线且组件未卸载：
  * - 已登录 A 发起后另一标签切到 B（或登出）：拒绝写回、清除 storage 或跳转；
- * - 未登录发起后另一标签登录 B（或本标签切号）：拒绝写回、清除 storage 或跳转；
+ * - 未登录发起（含完全未登录，或本页无内存登录而另一标签已登录 B 的稳定基线）后，提交期间若本页登录、
+ *   或另一标签发生登录/登出/清空/切换账号/换绑邮箱：一律拒绝写回、倒计时或跳转；
  * - 组件已卸载：拒绝一切副作用。
  */
 export const canApplyForgotSessionEffect = (
@@ -248,13 +457,21 @@ export const canApplyForgotSessionEffect = (
   const currentStoredProfile = parseForgotStoredProfileIdentity(currentState.storageProfile)
 
   if (!snapshot.wasAuthenticated) {
-    return (
-      currentPiniaToken === '' &&
-      currentStorageToken === '' &&
-      !currentStoredProfile.present &&
-      currentPiniaKey === '' &&
-      currentPiniaEmail === ''
-    )
+    if (
+      currentPiniaToken !== '' ||
+      currentPiniaKey !== '' ||
+      currentPiniaEmail !== '' ||
+      currentStorageToken !== snapshot.storageToken ||
+      currentStoredProfile.malformed ||
+      currentStoredProfile.present !== snapshot.storedProfile.present
+    ) {
+      return false
+    }
+    if (snapshot.storedProfile.present) {
+      if (currentStoredProfile.key !== snapshot.storedProfile.key) return false
+      if (currentStoredProfile.email !== snapshot.storedProfile.email) return false
+    }
+    return true
   }
 
   if (currentPiniaToken !== snapshot.piniaToken || currentStorageToken !== snapshot.storageToken) {
@@ -285,12 +502,511 @@ export const canApplyForgotSessionEffect = (
   return true
 }
 
+export interface ForgotCaptchaPayload {
+  captcha_id?: string
+  captcha_code?: string
+  turnstile_token?: string
+}
+
+export interface ForgotActiveBoundary {
+  piniaToken: string
+  accountSessionKey: string
+  piniaAccountKey: string
+  piniaEmail: string
+  storageToken: string
+  storedProfile: ForgotStoredProfileIdentity
+}
+
+export const buildForgotActiveBoundary = (
+  state: ForgotSessionState & { accountSessionKey?: unknown },
+): ForgotActiveBoundary => ({
+  piniaToken: typeof state.piniaToken === 'string' ? state.piniaToken.trim() : '',
+  accountSessionKey: typeof state.accountSessionKey === 'string' ? state.accountSessionKey.trim() : '',
+  piniaAccountKey: guestOrderSyncAccountKey(state.piniaUser),
+  piniaEmail: normalizeAccountEmail((state.piniaUser as Record<string, unknown> | null)?.email),
+  storageToken: typeof state.storageToken === 'string' ? state.storageToken.trim() : '',
+  storedProfile: parseForgotStoredProfileIdentity(state.storageProfile),
+})
+
+export const hasForgotReactiveSessionChanged = (
+  prev: ForgotActiveBoundary,
+  next: ForgotActiveBoundary,
+): boolean => {
+  if (prev.accountSessionKey !== '' || next.accountSessionKey !== '') {
+    if (prev.accountSessionKey !== next.accountSessionKey) return true
+  } else if (prev.piniaToken !== next.piniaToken) {
+    return true
+  }
+  if ((prev.piniaToken === '') !== (next.piniaToken === '')) return true
+  if (prev.piniaAccountKey !== '' && next.piniaAccountKey !== prev.piniaAccountKey) return true
+  if (prev.piniaEmail !== '' && next.piniaEmail !== prev.piniaEmail) return true
+  return false
+}
+
+export const hasForgotStorageBoundaryChanged = (
+  prev: ForgotActiveBoundary,
+  next: ForgotActiveBoundary,
+): boolean => {
+  if (hasForgotReactiveSessionChanged(prev, next)) return true
+  if (prev.piniaToken !== next.piniaToken) return true
+  if (prev.storageToken !== next.storageToken) return true
+  if (prev.storedProfile.malformed !== next.storedProfile.malformed) return true
+  if (prev.storedProfile.present !== next.storedProfile.present) return true
+  if (prev.storedProfile.key !== next.storedProfile.key) return true
+  if (prev.storedProfile.email !== next.storedProfile.email) return true
+  return false
+}
+
+export type CancelableAsyncAction = ((...args: unknown[]) => Promise<void>) & {
+  cancel: () => void
+}
+
+const createCancelableDebouncedAction = (fn: () => Promise<void>, waitMs: number): CancelableAsyncAction => {
+  let timer: ReturnType<typeof globalThis.setTimeout> | null = null
+  let pending: Array<{ resolve: () => void; reject: (reason?: unknown) => void }> = []
+
+  const action = ((..._args: unknown[]) =>
+    new Promise<void>((resolve, reject) => {
+      pending.push({ resolve, reject })
+      if (timer !== null) {
+        globalThis.clearTimeout(timer)
+      }
+      timer = globalThis.setTimeout(async () => {
+        const current = pending
+        pending = []
+        timer = null
+        try {
+          await fn()
+          current.forEach((item) => item.resolve())
+        } catch (err) {
+          current.forEach((item) => item.reject(err))
+        }
+      }, waitMs)
+    })) as CancelableAsyncAction
+
+  action.cancel = () => {
+    if (timer !== null) {
+      globalThis.clearTimeout(timer)
+      timer = null
+    }
+    if (pending.length > 0) {
+      const current = pending
+      pending = []
+      current.forEach((item) => item.resolve())
+    }
+  }
+
+  return action
+}
+
+export interface ForgotPasswordControllerDeps {
+  tokenRef: Ref<string>
+  userRef: Ref<unknown>
+  accountSessionKeyRef?: Ref<string>
+  readStorageToken: () => string | null
+  readStoredProfile: () => string | null
+  ensureStorageSessionConsistency: () => void
+  resolveCurrentBoundEmail: () => Promise<string>
+  clearSessionAuth: (expectedToken: string) => boolean
+  sendVerifyCode: (payload: {
+    email: string
+    purpose: 'reset'
+    captcha_payload?: ForgotCaptchaPayload
+  }) => Promise<unknown>
+  forgotPassword: (payload: { email: string; code: string; new_password: string }) => Promise<unknown>
+  navigateToLogin: (
+    target: string | { path: '/auth/login'; query: Record<string, string> },
+  ) => Promise<unknown> | void
+  getRedirectQuery: () => unknown
+  getCaptchaMode: () => { enabled: boolean; provider: string }
+  onClearCaptchaWidgets?: () => void
+  onSendCodeCaptchaFailed?: (provider: string) => void
+  messages: {
+    emailRequired: () => string
+    captchaRequired: () => string
+    currentAccountEmailOnly: () => string
+    sendCodeFailed: () => string
+    resetFailed: () => string
+  }
+  debounceMs?: number
+  countdownSeconds?: number
+  countdownIntervalMs?: number
+}
+
+/**
+ * 找回密码会话隔离控制器（classic + vault 双模板共用）：
+ * 1. 已登录 A 在 /auth/forgot 已填写邮箱、验证码、新密码、图形/Turnstile 验证、处于倒计时或存在延迟/在途提交时，
+ *    一旦另一标签退出、清空 storage 或切换账号（或本页会话失效切换），立即清空全部输入、倒计时与验证状态，
+ *    取消待执行的防抖回调并作废先前在途请求，绝不自动送出表单；
+ * 2. 另一标签登录 B、本页无内存登录时，允许本页明确发起匿名找回 A，验证码与重置各真实请求一次，
+ *    成功后跳回 /auth/login 并保留安全 redirect，绝不借用、清除或覆盖 B 的令牌与资料，同时拦截提交期间发生的变更。
+ */
+export const createForgotPasswordController = (deps: ForgotPasswordControllerDeps) => {
+  const email = ref('')
+  const code = ref('')
+  const newPassword = ref('')
+  const error = ref('')
+  const sending = ref(false)
+  const submitting = ref(false)
+  const countdown = ref(0)
+  const captchaPayload = ref<ForgotCaptchaPayload>({})
+  const turnstileToken = ref('')
+  const formResetKey = ref(0)
+
+  const debounceMs = deps.debounceMs ?? 200
+  const countdownSeconds = deps.countdownSeconds ?? 60
+  const countdownIntervalMs = deps.countdownIntervalMs ?? 1000
+
+  let disposed = false
+  let sessionEpoch = 0
+  let sendCodeSeq = 0
+  let resetSeq = 0
+  let resetCount = 0
+  let countdownTimer: ReturnType<typeof globalThis.setInterval> | null = null
+
+  const readCurrentSessionState = (): ForgotSessionState & { accountSessionKey?: string } => ({
+    piniaToken: deps.tokenRef.value,
+    piniaUser: deps.userRef.value,
+    accountSessionKey: deps.accountSessionKeyRef?.value,
+    storageToken: deps.readStorageToken(),
+    storageProfile: deps.readStoredProfile(),
+  })
+
+  deps.ensureStorageSessionConsistency()
+  let activeBoundary = buildForgotActiveBoundary(readCurrentSessionState())
+
+  const stopCountdown = () => {
+    if (countdownTimer !== null) {
+      globalThis.clearInterval(countdownTimer)
+      countdownTimer = null
+    }
+    countdown.value = 0
+  }
+
+  const startCountdown = () => {
+    stopCountdown()
+    countdown.value = countdownSeconds
+    const epochForCountdown = sessionEpoch
+    countdownTimer = globalThis.setInterval(() => {
+      if (disposed || epochForCountdown !== sessionEpoch) {
+        stopCountdown()
+        return
+      }
+      countdown.value = Math.max(0, countdown.value - 1)
+      if (countdown.value <= 0) {
+        stopCountdown()
+      }
+    }, countdownIntervalMs)
+  }
+
+  const getCaptchaPayload = (): ForgotCaptchaPayload | undefined => {
+    const mode = deps.getCaptchaMode()
+    if (!mode.enabled) return undefined
+    if (mode.provider === 'image') {
+      return {
+        captcha_id: captchaPayload.value.captcha_id || '',
+        captcha_code: captchaPayload.value.captcha_code || '',
+      }
+    }
+    if (mode.provider === 'turnstile') {
+      return {
+        turnstile_token: turnstileToken.value,
+      }
+    }
+    return undefined
+  }
+
+  let handleSendCode!: CancelableAsyncAction
+  let handleReset!: CancelableAsyncAction
+
+  const resetFormAndPendingState = () => {
+    resetCount += 1
+    sessionEpoch += 1
+    sendCodeSeq += 1
+    resetSeq += 1
+    handleSendCode?.cancel()
+    handleReset?.cancel()
+    stopCountdown()
+    sending.value = false
+    submitting.value = false
+    error.value = ''
+    email.value = ''
+    code.value = ''
+    newPassword.value = ''
+    deps.onClearCaptchaWidgets?.()
+    captchaPayload.value = {}
+    turnstileToken.value = ''
+    formResetKey.value += 1
+    activeBoundary = buildForgotActiveBoundary(readCurrentSessionState())
+  }
+
+  const detachedScope = effectScope(true)
+  detachedScope.run(() => {
+    watch(
+      () => {
+        const token = typeof deps.tokenRef.value === 'string' ? deps.tokenRef.value.trim() : ''
+        const acctKey = deps.accountSessionKeyRef ? String(deps.accountSessionKeyRef.value || '').trim() : ''
+        const userKey = guestOrderSyncAccountKey(deps.userRef.value)
+        const userEmail = normalizeAccountEmail((deps.userRef.value as Record<string, unknown> | null)?.email)
+        return `${token}\u0000${acctKey}\u0000${userKey}\u0000${userEmail}`
+      },
+      () => {
+        if (disposed) return
+        const nextBoundary = buildForgotActiveBoundary(readCurrentSessionState())
+        if (hasForgotReactiveSessionChanged(activeBoundary, nextBoundary)) {
+          resetFormAndPendingState()
+        } else {
+          activeBoundary = nextBoundary
+        }
+      },
+      { flush: 'sync' },
+    )
+  })
+
+  const handleCrossTabStorage = (key: string | null): boolean => {
+    if (disposed) return false
+    if (key !== null && key !== 'user_token' && key !== 'user_profile') {
+      return false
+    }
+    const prevBoundary = activeBoundary
+    const countBefore = resetCount
+    deps.ensureStorageSessionConsistency()
+    if (resetCount !== countBefore) {
+      activeBoundary = buildForgotActiveBoundary(readCurrentSessionState())
+      return true
+    }
+    const nextBoundary = buildForgotActiveBoundary(readCurrentSessionState())
+    if (key === null || hasForgotStorageBoundaryChanged(prevBoundary, nextBoundary)) {
+      resetFormAndPendingState()
+      return true
+    }
+    activeBoundary = nextBoundary
+    return false
+  }
+
+  const prefillAuthenticatedEmail = async (): Promise<void> => {
+    if (disposed) return
+    const epochAtStart = sessionEpoch
+    deps.ensureStorageSessionConsistency()
+    if (disposed || epochAtStart !== sessionEpoch) return
+    const hasAuth = (typeof deps.tokenRef.value === 'string' ? deps.tokenRef.value.trim() : '') !== ''
+    if (!email.value && hasAuth) {
+      const currentEmail = await deps.resolveCurrentBoundEmail()
+      const stillHasAuth = (typeof deps.tokenRef.value === 'string' ? deps.tokenRef.value.trim() : '') !== ''
+      if (
+        !disposed &&
+        epochAtStart === sessionEpoch &&
+        stillHasAuth &&
+        !email.value &&
+        currentEmail &&
+        !currentEmail.endsWith('.local')
+      ) {
+        email.value = currentEmail
+      }
+    }
+  }
+
+  const performSendCode = async (): Promise<void> => {
+    if (disposed) return
+    const epochAtStart = sessionEpoch
+    error.value = ''
+    const trimmedEmail = email.value.trim()
+    if (!trimmedEmail) {
+      error.value = deps.messages.emailRequired()
+      return
+    }
+    if (countdown.value > 0 || sending.value) return
+
+    const captchaMode = deps.getCaptchaMode()
+    if (captchaMode.enabled && captchaMode.provider === 'image') {
+      if (!captchaPayload.value.captcha_id || !captchaPayload.value.captcha_code) {
+        error.value = deps.messages.captchaRequired()
+        return
+      }
+    }
+    if (captchaMode.enabled && captchaMode.provider === 'turnstile') {
+      if (!turnstileToken.value) {
+        error.value = deps.messages.captchaRequired()
+        return
+      }
+    }
+
+    const submittedCaptchaPayload = getCaptchaPayload()
+    deps.ensureStorageSessionConsistency()
+    if (disposed || epochAtStart !== sessionEpoch) return
+
+    let sessionSnapshot = captureForgotSessionSnapshot(readCurrentSessionState())
+    if (sessionSnapshot.wasAuthenticated) {
+      const boundEmail = await deps.resolveCurrentBoundEmail()
+      if (disposed || epochAtStart !== sessionEpoch) return
+      sessionSnapshot = captureForgotSessionSnapshot(readCurrentSessionState())
+      if (!sessionSnapshot.wasAuthenticated || !sessionSnapshot.consistentAtStart) {
+        return
+      }
+      if (!isForgotEmailAllowedForSession(sessionSnapshot, trimmedEmail, boundEmail)) {
+        error.value = deps.messages.currentAccountEmailOnly()
+        return
+      }
+    } else if (!sessionSnapshot.consistentAtStart) {
+      return
+    }
+
+    const seq = ++sendCodeSeq
+    sending.value = true
+    try {
+      await deps.sendVerifyCode({
+        email: trimmedEmail,
+        purpose: 'reset',
+        captcha_payload: submittedCaptchaPayload,
+      })
+      if (
+        seq !== sendCodeSeq ||
+        epochAtStart !== sessionEpoch ||
+        !canApplyForgotSessionEffect(sessionSnapshot, readCurrentSessionState(), disposed)
+      ) {
+        return
+      }
+      startCountdown()
+    } catch (err: any) {
+      if (
+        seq !== sendCodeSeq ||
+        epochAtStart !== sessionEpoch ||
+        !canApplyForgotSessionEffect(sessionSnapshot, readCurrentSessionState(), disposed)
+      ) {
+        return
+      }
+      error.value = err?.message || deps.messages.sendCodeFailed()
+      const currentMode = deps.getCaptchaMode()
+      if (currentMode.provider === 'turnstile') {
+        turnstileToken.value = ''
+      }
+      deps.onSendCodeCaptchaFailed?.(currentMode.provider)
+    } finally {
+      if (!disposed && seq === sendCodeSeq && epochAtStart === sessionEpoch) {
+        sending.value = false
+      }
+    }
+  }
+
+  const performReset = async (): Promise<void> => {
+    if (disposed) return
+    const epochAtStart = sessionEpoch
+    error.value = ''
+    const trimmedEmail = email.value.trim()
+    const submittedCode = code.value
+    const submittedPassword = newPassword.value
+    if (!trimmedEmail || !submittedCode || !submittedPassword || submitting.value) return
+
+    deps.ensureStorageSessionConsistency()
+    if (disposed || epochAtStart !== sessionEpoch) return
+
+    let sessionSnapshot = captureForgotSessionSnapshot(readCurrentSessionState())
+    let boundEmail = ''
+    if (sessionSnapshot.wasAuthenticated) {
+      boundEmail = await deps.resolveCurrentBoundEmail()
+      if (disposed || epochAtStart !== sessionEpoch) return
+      sessionSnapshot = captureForgotSessionSnapshot(readCurrentSessionState())
+      if (!sessionSnapshot.wasAuthenticated || !sessionSnapshot.consistentAtStart) {
+        return
+      }
+      if (!isForgotEmailAllowedForSession(sessionSnapshot, trimmedEmail, boundEmail)) {
+        error.value = deps.messages.currentAccountEmailOnly()
+        return
+      }
+    } else if (!sessionSnapshot.consistentAtStart) {
+      return
+    }
+
+    const seq = ++resetSeq
+    const submittedEmail = normalizeAccountEmail(trimmedEmail)
+    const loginTarget = resolveAuthSubRouteWithRedirect('/auth/login', deps.getRedirectQuery(), {
+      reason: 'password_changed',
+    })
+
+    submitting.value = true
+    try {
+      await deps.forgotPassword({
+        email: trimmedEmail,
+        code: submittedCode,
+        new_password: submittedPassword,
+      })
+      if (
+        seq !== resetSeq ||
+        epochAtStart !== sessionEpoch ||
+        !canApplyForgotSessionEffect(sessionSnapshot, readCurrentSessionState(), disposed)
+      ) {
+        return
+      }
+      if (sessionSnapshot.wasAuthenticated) {
+        if (!boundEmail || submittedEmail !== boundEmail) {
+          return
+        }
+        if (!deps.clearSessionAuth(sessionSnapshot.piniaToken)) {
+          return
+        }
+      }
+      if (!disposed) {
+        await deps.navigateToLogin(loginTarget)
+      }
+    } catch (err: any) {
+      if (
+        seq !== resetSeq ||
+        epochAtStart !== sessionEpoch ||
+        !canApplyForgotSessionEffect(sessionSnapshot, readCurrentSessionState(), disposed)
+      ) {
+        return
+      }
+      error.value = err?.message || deps.messages.resetFailed()
+    } finally {
+      if (!disposed && seq === resetSeq && epochAtStart === sessionEpoch) {
+        submitting.value = false
+      }
+    }
+  }
+
+  handleSendCode = createCancelableDebouncedAction(performSendCode, debounceMs)
+  handleReset = createCancelableDebouncedAction(performReset, debounceMs)
+
+  const dispose = () => {
+    disposed = true
+    sessionEpoch += 1
+    sendCodeSeq += 1
+    resetSeq += 1
+    handleSendCode.cancel()
+    handleReset.cancel()
+    stopCountdown()
+    sending.value = false
+    submitting.value = false
+    detachedScope.stop()
+  }
+
+  return {
+    email,
+    code,
+    newPassword,
+    error,
+    sending,
+    submitting,
+    countdown,
+    captchaPayload,
+    turnstileToken,
+    formResetKey,
+    prefillAuthenticatedEmail,
+    performSendCode,
+    performReset,
+    handleSendCode,
+    handleReset,
+    handleCrossTabStorage,
+    resetFormAndPendingState,
+    dispose,
+  }
+}
+
 const SENSITIVE_JSON_KEY_RE =
-  /^(?:order_password|password|new_password|old_password|(?:access_|refresh_|challenge_)?token|recovery_codes?|secret)$/i
-const URL_SENSITIVE_PARAM_RE =
-  /([?&](?:order_password|password|email|(?:access_|refresh_|challenge_)?token|code|recovery_code)=)[^&#\s"']*/gi
+  /(?:password|passwd|pwd|token|secret|credential|authorization|recovery_codes?|api_key|private_key|init_data|otpauth|totp|captcha_code|verify_code|^code$)/i
+const URL_IDENTITY_PARAM_RE = /([?&](?:email|code)=)[^&#\s"']*/gi
 const SUSPICIOUS_SECRET_TEXT_RE =
-  /(?:order_password|new_password|old_password|challenge_token|access_token|refresh_token|recovery_codes?|(?:["'\\]|^|\s|[;,{])(?:password|token|secret)\s*[:=]|\bBearer\s+|\bAuthorization\b)/i
+  /(?:password|passwd|pwd|token|secret|credential|recovery_codes?|api_key|private_key|init_data|otpauth:\/\/|\bauthorization\b|\bbearer\s+\S|\bbasic\s+[A-Za-z0-9+/=._-]{4,})/i
 
 const redactTextValue = (text: string, depth = 0): string => {
   const trimmed = text.trim()
@@ -304,14 +1020,16 @@ const redactTextValue = (text: string, depth = 0): string => {
       return '[REDACTED]'
     }
   }
-  const hasUrlSecretParam = URL_SENSITIVE_PARAM_RE.test(text)
-  URL_SENSITIVE_PARAM_RE.lastIndex = 0
-  const urlCleaned = hasUrlSecretParam ? text.replace(URL_SENSITIVE_PARAM_RE, '$1[REDACTED]') : text
-  if (hasUrlSecretParam && /\[REDACTED\]["'\\]/.test(urlCleaned)) {
+  if (SUSPICIOUS_SECRET_TEXT_RE.test(text)) {
     return '[REDACTED]'
   }
-  const probe = hasUrlSecretParam ? urlCleaned.replace(URL_SENSITIVE_PARAM_RE, '') : urlCleaned
-  if (SUSPICIOUS_SECRET_TEXT_RE.test(probe)) {
+  const hasUrlIdentityParam = URL_IDENTITY_PARAM_RE.test(text)
+  URL_IDENTITY_PARAM_RE.lastIndex = 0
+  if (!hasUrlIdentityParam) {
+    return text
+  }
+  const urlCleaned = text.replace(URL_IDENTITY_PARAM_RE, '$1[REDACTED]')
+  if (/\[REDACTED\]["'\\]/.test(urlCleaned)) {
     return '[REDACTED]'
   }
   return urlCleaned
@@ -623,7 +1341,7 @@ export const createGuestOrderSyncCoordinator = (deps: GuestOrderSyncCoordinatorD
     const payload = buildGuestOrderSyncPayload(accountEmail, readStoredSafely())
     const credentialTag = credentialFingerprint(payload.order_password)
     const entry = entries.get(account.key)
-    if (entry?.status === 'pending' && entry.promise && entry.token === token) {
+    if (entry?.status === 'pending' && entry.promise && entry.token === token && entry.accountEmail === accountEmail) {
       if (isCovered(entry, token, accountEmail, emailVerified, credentialTag)) return entry.promise
       await entry.promise
       if (!isAccountSnapshotCurrent(account.key, token, accountEmail, startEpoch)) return null
@@ -681,6 +1399,7 @@ export const createGuestOrderSyncSession = (deps: GuestOrderSyncSessionDeps) => 
   const snapshotEmails = reactive<Record<string, string>>({})
   const profileStageSnapshot = ref<GuestOrderSyncSnapshot | null>(null)
   let activeSessionToken = ''
+  let profileStageSeq = 0
   let watcherInitialized = false
 
   const clearSnapshots = () => {
@@ -731,6 +1450,7 @@ export const createGuestOrderSyncSession = (deps: GuestOrderSyncSessionDeps) => 
     readCurrentAccount: currentAccount,
     isTokenCurrent: (token) => token === activeSessionToken && isSessionConsistent(token),
     onChange: (key, snap, meta) => {
+      profileStageSeq += 1
       profileStageSnapshot.value = null
       snapshots[key] = snap
       if (meta?.accountEmail !== undefined) {
@@ -738,6 +1458,7 @@ export const createGuestOrderSyncSession = (deps: GuestOrderSyncSessionDeps) => 
       }
     },
     onReset: () => {
+      profileStageSeq += 1
       profileStageSnapshot.value = null
       clearSnapshots()
     },
@@ -775,6 +1496,7 @@ export const createGuestOrderSyncSession = (deps: GuestOrderSyncSessionDeps) => 
     if (!tokenBefore || !isSessionConsistent(tokenBefore)) return null
 
     if (!guestOrderSyncAccountKey(deps.userRef.value) || !normalizeAccountEmail(deps.userRef.value?.email)) {
+      const stageSeq = ++profileStageSeq
       profileStageSnapshot.value = { status: 'pending', result: null }
       let ok = false
       try {
@@ -790,11 +1512,17 @@ export const createGuestOrderSyncSession = (deps: GuestOrderSyncSessionDeps) => 
         return null
       }
       const accountAfterProfile = currentAccount()
-      if (!ok || !accountAfterProfile) {
-        profileStageSnapshot.value = { status: 'error', result: null }
+      if (!accountAfterProfile || !normalizeAccountEmail(accountAfterProfile.email)) {
+        if (stageSeq === profileStageSeq) {
+          profileStageSnapshot.value = { status: 'error', result: null }
+        }
         return null
       }
-      profileStageSnapshot.value = null
+      if (!ok && stageSeq === profileStageSeq) {
+        profileStageSnapshot.value = null
+      } else if (stageSeq === profileStageSeq) {
+        profileStageSnapshot.value = null
+      }
       return coordinator.ensure(accountAfterProfile, options)
     }
 

@@ -146,11 +146,11 @@
       </div>
     </div>
 
-    <!-- 恢复码展示弹窗（启用成功 / 重新生成成功后） -->
+    <!-- 恢复码展示弹窗（启用成功 / 重新生成成功后；仅显式确认或离开当前会话才清除，点击遮罩不关闭） -->
     <div
       v-if="recoveryCodes.length > 0"
+      data-testid="twofa-recovery-backdrop"
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4"
-      @click.self="recoveryCodes = []"
     >
       <div class="w-full max-w-md rounded-2xl border bg-card p-6 shadow-sm">
         <h4 class="text-lg font-bold text-foreground">{{ t('personalCenter.security.twofa.recoveryTitle') }}</h4>
@@ -290,7 +290,7 @@ const submitEnable = async () => {
       return
     }
     const storageTokenNow = String(localStorage.getItem('user_token') || '').trim()
-    if (storageTokenNow && storageTokenNow !== tokenAtStart) {
+    if (!storageTokenNow || storageTokenNow !== tokenAtStart) {
       return
     }
     const data = res.data.data || {}
@@ -391,7 +391,16 @@ const submitRegenerate = async () => {
   loading.value = true
   try {
     const res = await userTotpAPI.regenerateRecoveryCodes({ code }, { authToken: tokenAtStart })
-    if (disposed || userAuthStore.accountSessionKey !== accountKeyAtStart) return
+    const storageTokenNow = String(localStorage.getItem('user_token') || '').trim()
+    if (
+      disposed ||
+      userAuthStore.accountSessionKey !== accountKeyAtStart ||
+      String(userAuthStore.token || '').trim() !== tokenAtStart ||
+      !storageTokenNow ||
+      storageTokenNow !== tokenAtStart
+    ) {
+      return
+    }
     recoveryCodes.value = res.data.data?.recovery_codes || []
     resetMode()
     alert.value = { level: 'success', message: t('personalCenter.security.twofa.regenerateSuccess') }
@@ -436,6 +445,7 @@ watch(
       void refreshStatus()
     }
   },
+  { flush: 'sync' },
 )
 
 watch(setupResult, async (val) => {
